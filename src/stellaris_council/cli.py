@@ -5,14 +5,66 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any, Dict, Optional
 
 from .demo import build_demo_council, format_history, format_planets
+from .localisation import Localisation
+from .mcp_server import McpServer, StateStore, run_stdio
 from .probe import detect_game_dir, probe_install, probe_save
-from .savefile import find_bundled_save
+from .save_adapter import game_state_from_save
+from .savefile import find_bundled_save, read_save
+from .views import player_view, state_view
 
 
 def _print_json(data: object) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+
+
+def _load_state(save_path: Path, language: str):
+    save = read_save(save_path)
+    game_dir = detect_game_dir()
+    localisation = Localisation.from_game_dir(game_dir, language) if game_dir else None
+    return game_state_from_save(save, localisation)
+
+
+def _snapshot_text(state, include_empires: bool) -> str:
+    lines = [
+        f"Version: {state.game_version}",
+        f"Date:    {state.date} (tick {state.tick})",
+        f"Player:  {state.player_id}",
+        f"Empires: {len(state.empires)}",
+    ]
+    player = state.empires.get(state.player_id or "")
+    if player is not None:
+        lines.append(f"Empire:  {player.name} ({player.personality or 'unknown personality'})")
+        lines.append(f"Ethics:  {', '.join(player.ethics)}")
+        lines.append(f"Gov:     {player.government} / {player.authority}")
+        lines.append(f"Planets: {len(player.planets)}")
+        for planet in player.planets.values():
+            lines.append(
+                f"  - {planet.name} [{planet.designation}] "
+                f"buildings={', '.join(planet.buildings) or '-'} "
+                f"districts={planet.districts} "
+                f"stability={planet.stability:.1f} pops={planet.num_pops} "
+                f"free_housing={planet.free_housing}"
+            )
+        if player.resources:
+            lines.append("Resources:")
+            for key in sorted(player.resources):
+                lines.append(f"  {key}: {player.resources[key]:.2f}")
+        if player.metrics:
+            lines.append("Metrics:")
+            for key in sorted(player.metrics):
+                lines.append(f"  {key}: {player.metrics[key]:.2f}")
+        if player.relations:
+            lines.append(f"Relations: {len(player.relations)}")
+    if include_empires:
+        lines.append("Empires:")
+        for empire_id in sorted(state.empires):
+            empire = state.empires[empire_id]
+            marker = " (player)" if empire_id == state.player_id else ""
+            lines.append(f"  [{empire_id}] {empire.name}{marker} planets={len(empire.planets)}")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,6 +84,22 @@ def main(argv: list[str] | None = None) -> int:
         help="path to a .sav; defaults to the bundled tutorial save",
     )
 
+    snapshot = subparsers.add_parser("snapshot", help="read a .sav into a read-only GameState")
+    snapshot.add_argument(
+        "--save",
+        type=Path,
+        default=None,
+        help="path to a .sav; defaults to the bundled tutorial save",
+    )
+    snapshot.add_argument("--language", default="english", help="localisation language")
+    snapshot.add_argument("--json", action="store_true", help="print JSON instead of text")
+    snapshot.add_argument("--all", action="store_true", help="include all empires in output")
+
+    mcp = subparsers.add_parser("mcp", help="run the read-only MCP server over stdio")
+    mcp.add_argument("--save", type=Path, default=None, help="path to a .sav")
+    mcp.add_argument("--game-dir", type=Path, default=None, help="Stellaris installation directory")
+    mcp.add_argument("--language", default="english", help="localisation language")
+
     args = parser.parse_args(argv)
     if args.command == "demo":
         if args.turns < 1:
@@ -46,14 +114,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "probe-install":
         _print_json(probe_install())
         return 0
-    if args.command == "probe-save":
+    if args.command == "mcp":
+        store = StateStore(save_path=args.save, language=args.language, game_dir=args.game_dir)
+        return run_stdio(McpServer(store))
+    if args.command in ("probe-save", "snapshot"):
         save_path = args.save
         if save_path is None:
             game_dir = detect_game_dir()
             save_path = find_bundled_save(game_dir) if game_dir else None
         if save_path is None:
             parser.error("--save is required when no bundled save can be found")
-        _print_json(probe_save(save_path))
+        if args.command == "probe-save":
+            _print_json(probe_save(save_path))
+            return 0
+
+        state = _load_state(save_path, args.language)
+        if args.json:
+            data: Dict[str, Any] = {
+                "summary": state_view(state),
+                "player": player_view(state, include_planets=True),
+            }
+            if args.all:
+                data["empires"] = state_view(state, include_empires=True, include_planets=True)["empires"]
+            _print_json(data)
+        else:
+            print(_snapshot_text(state, include_empires=args.all))
         return 0
 
     parser.print_help()

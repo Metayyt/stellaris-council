@@ -14,7 +14,10 @@ from .models import (
     Planet,
     PlanetDirective,
 )
+from .localisation import Localisation
+from .mcp_server import McpServer, StateStore
 from .probe import probe_install, probe_save
+from .save_adapter import game_state_from_save
 from .savefile import SaveFile, read_save
 
 __all__ = [
@@ -27,13 +30,17 @@ __all__ = [
     "GameBridge",
     "GameState",
     "MockBridge",
+    "Localisation",
+    "McpServer",
     "Persona",
     "Planet",
     "PlanetDirective",
     "PlanetGovernor",
     "SaveFile",
+    "StateStore",
     "probe_install",
     "probe_save",
+    "game_state_from_save",
     "read_save",
 ]
 

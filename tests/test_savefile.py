@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 import zipfile
@@ -39,6 +40,7 @@ list={
 '''
 
 BUNDLED_SAVE = find_bundled_save(DEFAULT_GAME_DIR)
+RUN_INTEGRATION = os.environ.get("STELLARIS_RUN_INTEGRATION") == "1"
 
 
 class ParserTest(unittest.TestCase):
@@ -77,7 +79,7 @@ class ParserTest(unittest.TestCase):
             self.assertEqual(info["player_country"], "0")
 
 
-@unittest.skipUnless(DEFAULT_GAME_DIR.exists(), "Stellaris installation not found")
+@unittest.skipUnless(RUN_INTEGRATION and DEFAULT_GAME_DIR.exists(), "set STELLARIS_RUN_INTEGRATION=1")
 class InstalledGameTest(unittest.TestCase):
     def test_probe_install_reports_the_installed_build(self) -> None:
         info = probe_install()

@@ -32,6 +32,15 @@ class Planet:
     stability: float = 60.0
     open_jobs: int = 0
     free_housing: int = 2
+    planet_class: str = ""
+    size: int = 0
+    crime: float = 0.0
+    amenities: float = 0.0
+    free_amenities: float = 0.0
+    total_housing: int = 0
+    num_pops: int = 0
+    employable_pops: int = 0
+    automated_development: bool = False
     notes: List[str] = field(default_factory=list)
 
     def has_building(self, building: str) -> bool:
@@ -48,6 +57,13 @@ class Empire:
     persona: Persona
     planets: Dict[str, Planet] = field(default_factory=dict)
     resources: Dict[str, float] = field(default_factory=dict)
+    ethics: List[str] = field(default_factory=list)
+    government: str = ""
+    authority: str = ""
+    personality: str = ""
+    capital_planet_id: Optional[str] = None
+    metrics: Dict[str, float] = field(default_factory=dict)
+    relations: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
 
     def planet(self, planet_id: str) -> Planet:
@@ -109,6 +125,10 @@ class GameState:
     empires: Dict[str, Empire] = field(default_factory=dict)
     messages: List[DiplomaticMessage] = field(default_factory=list)
     audit: List[Dict[str, Any]] = field(default_factory=list)
+    date: str = ""
+    tick: int = 0
+    player_id: Optional[str] = None
+    game_version: str = ""
 
     def planet(self, planet_id: str) -> Planet:
         for empire in self.empires.values():

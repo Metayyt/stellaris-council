@@ -10,19 +10,20 @@
 
 ## Phase 1 — read-only macOS bridge
 
-Progress: a Clausewitz parser, `.sav` probe, and installation probe are in the
-repository. The parser has been exercised against the bundled tutorial save.
-Still missing: adapter from parsed save to `GameState`, MCP read tools, and a
-current 4.6.2 save test.
+Progress: a Clausewitz parser, `.sav` probe, installation probe, save-to-
+`GameState` adapter, localisation loader, snapshot CLI, and read-only MCP server
+are in the repository. The parser and adapter have been exercised against the
+bundled tutorial save. Still missing: a current 4.6.2 save test and a manual
+test on a player-created 4.6.2 save.
 
 Deliverables:
 
 - save snapshot model that can be filled from a real `.sav`;
-- parser adapter for `jomini` or Companion's Rust parser;
-- MCP server exposing `get_state`, `get_empire`, `get_planets`, `get_fleets`,
-  `get_diplomacy`;
-- no write tools;
-- a manual test against a throwaway save on Apple Silicon.
+- parser adapter from the dependency-free Clausewitz parser (done);
+- MCP server exposing `get_state`, `get_player`, `get_empire`, `get_planets`,
+  `get_planet`, `get_relations`, and `reload_state` (done);
+- no write tools (done);
+- a manual test against a throwaway 4.6.2 save on Apple Silicon.
 
 Acceptance:
 

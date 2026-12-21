@@ -2,9 +2,10 @@
 
 **A macOS-first, two-speed multi-agent governance and role-play layer for Stellaris.**
 
-> Status: pre-alpha / developer preview. The repository currently runs a
-> deterministic offline simulation. It does **not** connect to a running game
-> yet. Do not point it at a save you care about.
+> Status: pre-alpha / developer preview. The repository can read a save file
+> and expose a read-only MCP server, and runs a deterministic offline
+> simulation. It does **not** execute actions in a running game yet. Do not
+> point it at a save you care about.
 
 Stellaris Council explores a simple design rule:
 
@@ -34,18 +35,26 @@ trademark of Paradox Interactive AB.
 - A deterministic `PlanetGovernor` that turns a directive such as
   `research_world` into auditable actions.
 - A `GameBridge` boundary with an in-memory `MockBridge`.
-- A read-only Clausewitz save parser and an installation probe.
-- Eleven tests (two of them optional installed-game probes) and a local demo.
+- A read-only Clausewitz save parser, GameState adapter, localisation loader,
+  and installation probe.
+- A read-only MCP server (`get_state`, `get_player`, `get_empire`, `get_planets`,
+  `get_planet`, `get_relations`, `reload_state`).
+- Twenty-one tests, three of which are opt-in installed-game probes, and a local
+  demo.
 - No network calls, no LLM API key, and no running game are needed.
 
 ```bash
 PYTHONPATH=src python3 -m stellaris_council demo --turns 2
 PYTHONPATH=src python3 -m stellaris_council probe-install
 PYTHONPATH=src python3 -m stellaris_council probe-save
+PYTHONPATH=src python3 -m stellaris_council snapshot --all
+PYTHONPATH=src python3 -m stellaris_council mcp --save "/path/to/save.sav"
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 Python 3.9+ is supported. There are no third-party Python dependencies.
+
+MCP client configuration: [docs/MCP.md](docs/MCP.md).
 
 ## Design at a glance
 
@@ -80,12 +89,19 @@ src/stellaris_council/
   governor.py    deterministic planet/colony rules
   council.py     the turn loop
   bridge.py      GameBridge protocol + MockBridge
+  savefile.py    read-only Clausewitz .sav parser
+  save_adapter.py parsed save -> read-only GameState
+  localisation.py game localisation key resolver
+  probe.py       installation and save probes
+  views.py       JSON-friendly snapshot views
+  mcp_server.py  read-only MCP stdio server
   demo.py        offline three-empire campaign
-  cli.py         `stellaris-council demo`
+  cli.py         demo, probe, snapshot, and mcp commands
 docs/
   ARCHITECTURE.md
   ECOSYSTEM.md   existing projects and mods worth reusing
   MAC_BRIDGE.md  the macOS native-bridge plan
+  MCP.md         MCP tool and client configuration
   ROADMAP.md
   TESTING.md     testing with and without a running game
 tests/

@@ -50,9 +50,15 @@ dylib bridge is plausible, though the hook offsets still need to be researched.
 cd /Users/yuyuetao/Documents/game/stellaris-council
 
 PYTHONPATH=src python3 -m unittest discover -s tests -v
+STELLARIS_RUN_INTEGRATION=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m stellaris_council probe-install
 PYTHONPATH=src python3 -m stellaris_council probe-save
+PYTHONPATH=src python3 -m stellaris_council snapshot --all
+PYTHONPATH=src python3 -m stellaris_council mcp --save "<path-to-save.sav>"
 ```
+
+The normal test run skips the three installed-game probes. Set
+`STELLARIS_RUN_INTEGRATION=1` on a machine with Stellaris installed to run them.
 
 `probe-save` defaults to the bundled tutorial save. To inspect a real save:
 
@@ -81,12 +87,13 @@ current 4.6.2 format. Do not use a campaign you care about for write tests.
 ```text
 real or bundled save
   -> savefile.py parser
-  -> GameState adapter (next milestone)
-  -> strategic agents / MCP
+  -> save_adapter.py -> GameState
+  -> MCP read tools / strategic agents
 ```
 
-This loop is safe, repeatable, and works while the game is closed. It should be
-the first real integration target.
+This loop is safe, repeatable, and works while the game is closed. The parser,
+adapter, and read-only MCP server are in place. The remaining step is a
+player-created 4.6.2 save and field validation of the extracted state.
 
 ### Console loop
 
@@ -127,16 +134,18 @@ A native bridge must:
 
 - CI runs unit tests, parser tests, and the demo on Linux and macOS without the
   game.
-- Installed-game probes are skipped automatically when the game directory is
-  absent.
-- Local macOS tests additionally parse the bundled tutorial save and inspect
-  the installed binary.
+- Installed-game probes are skipped by default. Set
+  `STELLARIS_RUN_INTEGRATION=1` to run them.
+- Local macOS integration tests parse the bundled tutorial save and inspect the
+  installed binary.
 
 ## Current limitations
 
-- The parser is a generic full-text parser. The 16 MB bundled save takes about
-  four seconds on the development machine. A very large modern save may be
-  slower; a streaming/selected-block parser is a likely optimization.
+- The parser is a generic full-text parser. The 16 MB bundled save is fast on an
+  idle machine but can take tens of seconds under load. A very large modern
+  save will be slower; a streaming/selected-block parser is a likely
+  optimization.
 - No 4.6.2 save has been tested yet because no save exists in the user-data
   directory.
+- The MCP server is read-only and has no fleet or military tools yet.
 - The native bridge is not implemented.
