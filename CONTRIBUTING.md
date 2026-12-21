@@ -13,6 +13,10 @@ PYTHONPATH=src python3 -m stellaris_council demo --turns 2
 Python 3.9+ is required. Keep the core dependency-free unless there is a clear
 reason to add a package.
 
+This project is licensed under **MIT + NO CLAUDE** (see `LICENSE`), not the
+standard MIT License. Contributions are accepted under the same terms.
+Third-party code remains subject to its original license.
+
 ## Ground rules
 
 1. Do not commit save files, API keys, game binaries, or local logs.

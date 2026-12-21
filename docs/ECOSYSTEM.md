@@ -38,7 +38,7 @@ These tools are read-only but useful for the first macOS milestone.
 |---|---|---|
 | [Stellaris Companion](https://github.com/gitmaan/stellaris-companion) | MIT | Explicit Windows/macOS/Linux support. Ships an Apple Silicon and Intel `.dmg`. Rust save parser built on `jomini`, SQLite history, MCP Relay for Claude/Codex/Cursor. **Read-only.** |
 | [nickbabcock/jomini](https://github.com/nickbabcock/jomini) | MIT | Low-level parser for Paradox save/game files; TypeScript. |
-| [ptmcg/ClauseWizard](https://github.com/ptmcg/ClauseWizard) | GPL-3.0 | Python parser for Clausewitz files. Useful as reference, but GPL; avoid mixing into an MIT core. |
+| [ptmcg/ClauseWizard](https://github.com/ptmcg/ClauseWizard) | GPL-3.0 | Python parser for Clausewitz files. Useful as reference, but GPL; avoid mixing into this MIT + NO CLAUDE core. |
 | [megidragon/stellaris-mcp-interface](https://github.com/megidragon/stellaris-mcp-interface) | No license | Script mod writes `game.log`; Node server parses saves; commands go to `ai_commands.txt` and need a human `run`. Designed for 4.3.1. Useful proof of the semi-automatic path, but stale. |
 
 Companion is the easiest way to get real macOS save data into an LLM workflow
@@ -102,8 +102,8 @@ Do not import it wholesale. Borrow the patterns that fit a game turn loop.
 - Do not vendor OGAS's native runtime; it is not published as source and is
   Windows-only.
 - Do not copy Austin6868's code without a license.
-- Do not copy SLLM's GPL code into an MIT-licensed core unless you are willing
-  to relicense the combined work.
+- Do not copy SLLM's GPL code into this MIT + NO CLAUDE core unless you are
+  willing to accept the resulting GPL obligations for the combined work.
 - Do not assume a 4.5 mod works on 4.6.2. Test it in a throwaway save.
 - Do not let an LLM directly call every game command. Keep a whitelist, budgets,
   and receipts.

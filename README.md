@@ -105,8 +105,9 @@ The existing tools are useful, but each stops at a different layer:
   read-only and available on macOS today.
 
 See [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md) for the full comparison and
-candidate mods. Licenses matter: this repository is MIT. Copying GPL code from
-OGAS or SLLM into this project would change the license of the combined work.
+candidate mods. Licenses matter: this repository is MIT + NO CLAUDE. Copying GPL
+code from OGAS or SLLM into this project would impose GPL obligations on the
+combined work.
 
 ## Roadmap
 
@@ -125,4 +126,10 @@ Details: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+**MIT + NO CLAUDE.** See [LICENSE](LICENSE).
+
+This is not the standard MIT License and is not an OSI-approved license. The
+MIT permissions are subject to an additional restriction: the Software may not
+be used by Claude, Anthropic PBC, or their AI products and services without
+prior written permission. Third-party components remain under their own
+licenses.

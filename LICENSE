@@ -1,6 +1,8 @@
-MIT License
+MIT License + NO CLAUDE Addendum
 
 Copyright (c) 2026 Metayyt and Stellaris Council contributors
+
+MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +21,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+NO CLAUDE ADDENDUM
+
+The permissions granted by the MIT License above are expressly conditioned on
+the following restriction:
+
+The Software, in whole or in part, may not be used, copied, modified, executed,
+distributed, or otherwise made available by or on behalf of Claude, Anthropic
+PBC, or any AI product, agent, or service operated by Anthropic PBC (including
+Claude, Claude Code, Claude Desktop, and the Anthropic API), nor may it be used
+for the purpose of training, fine-tuning, evaluating, or improving any such
+product, agent, or service, without the prior written permission of the
+copyright holders.
+
+For the avoidance of doubt, this addendum is an additional condition and does
+not grant any rights beyond those already granted by the MIT License. If you do
+not agree to this addendum, you may not use the Software.
+
+This is not the standard MIT License and is not an OSI-approved license.
