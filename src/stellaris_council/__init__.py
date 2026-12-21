@@ -14,6 +14,8 @@ from .models import (
     Planet,
     PlanetDirective,
 )
+from .probe import probe_install, probe_save
+from .savefile import SaveFile, read_save
 
 __all__ = [
     "Action",
@@ -29,6 +31,10 @@ __all__ = [
     "Planet",
     "PlanetDirective",
     "PlanetGovernor",
+    "SaveFile",
+    "probe_install",
+    "probe_save",
+    "read_save",
 ]
 
 __version__ = "0.1.0"

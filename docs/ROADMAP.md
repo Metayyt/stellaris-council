@@ -10,6 +10,11 @@
 
 ## Phase 1 — read-only macOS bridge
 
+Progress: a Clausewitz parser, `.sav` probe, and installation probe are in the
+repository. The parser has been exercised against the bundled tutorial save.
+Still missing: adapter from parsed save to `GameState`, MCP read tools, and a
+current 4.6.2 save test.
+
 Deliverables:
 
 - save snapshot model that can be filled from a real `.sav`;

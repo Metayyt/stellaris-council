@@ -34,11 +34,14 @@ trademark of Paradox Interactive AB.
 - A deterministic `PlanetGovernor` that turns a directive such as
   `research_world` into auditable actions.
 - A `GameBridge` boundary with an in-memory `MockBridge`.
-- Seven unit tests and a local demo.
-- No network calls, no LLM API key, and no game files are needed.
+- A read-only Clausewitz save parser and an installation probe.
+- Eleven tests (two of them optional installed-game probes) and a local demo.
+- No network calls, no LLM API key, and no running game are needed.
 
 ```bash
 PYTHONPATH=src python3 -m stellaris_council demo --turns 2
+PYTHONPATH=src python3 -m stellaris_council probe-install
+PYTHONPATH=src python3 -m stellaris_council probe-save
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
@@ -84,6 +87,7 @@ docs/
   ECOSYSTEM.md   existing projects and mods worth reusing
   MAC_BRIDGE.md  the macOS native-bridge plan
   ROADMAP.md
+  TESTING.md     testing with and without a running game
 tests/
 ```
 
