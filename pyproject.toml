@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stellaris-council"
+version = "0.1.0"
+description = "A macOS-first multi-agent governance and role-play layer for Stellaris."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+  { name = "Metayyt and Stellaris Council contributors" },
+]
+keywords = ["stellaris", "ai-agents", "mcp", "macos", "llm", "paradox"]
+dependencies = []
+
+[project.scripts]
+stellaris-council = "stellaris_council.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

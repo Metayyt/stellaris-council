@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+.pycache/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.env
+.eggs/
+*.egg-info/
+build/
+dist/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local game data
+*.sav
+*.log
+game_data/
