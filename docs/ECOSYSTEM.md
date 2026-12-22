@@ -55,6 +55,8 @@ the mod/script execute the routine.
 | **Better Colony Automation: Automation Overhaul** | [3358362085](https://steamcommunity.com/sharedfiles/filedetails/?id=3358362085) | Page currently says 4.5 | Very close to our governor: builds, demolishes, transitions, and respects resource/plan controls. Check 4.6.2 compatibility before relying on it. |
 | **Better Performance & Utilities** | [2475302050](https://steamcommunity.com/sharedfiles/filedetails/?id=2475302050) | Page currently says 4.5 | Script-only, Mac-friendly. Performance reduction, automatic demotion, migration, AI construction limits. Good cleanup/performance layer. |
 | **Improved Planet and Sector Automation** | [1764704051](https://steamcommunity.com/sharedfiles/filedetails/?id=1764704051) | Older | Historical design reference for planet/sector automation. Check current compatibility. |
+| **Stellar AI** | [3610149307](https://steamcommunity.com/sharedfiles/filedetails/?id=3610149307) | Updated for 4.6.x, last page update 2026-12-21 | Current AI overhaul candidate: better economy, research, war decisions, intel, diplomacy, and resource trading. Pure script, so Mac-compatible. Not open source; other AI overhauls need patches. |
+| **Stellar AI Ship Designs** | [3648445904](https://steamcommunity.com/sharedfiles/filedetails/?id=3648445904) | 4.6.x companion | Optional ship-design add-on for Stellar AI. Recommended with Stellar AI unless using a ship overhaul such as NSC3. |
 | **More AI Personalities** | [701432146](https://steamcommunity.com/sharedfiles/filedetails/?id=701432146) | Page currently says 4.4 | Role-play/AI diversity. Useful if a native-AI empire should keep a stable personality while an LLM writes its goals. |
 | **Expanded Espionage and Diplomacy** | [2574175110](https://steamcommunity.com/sharedfiles/filedetails/?id=2574175110) | Page currently says 4.4 | More diplomatic actions, resolutions, and opinion modifiers. Candidate for giving LLM diplomacy more legal verbs. |
 
@@ -63,6 +65,12 @@ Open-source AI mod reference:
 - [Anbeeld/ACAI](https://github.com/Anbeeld/ACAI) — pure Clausewitz-script AI
   overhaul. The repository README currently targets Stellaris 2.1.3, so treat it
   as an architecture/scripting reference, not a 4.6 dependency.
+- **StarNet AI** (1712760331) and **StarTech AI** (2494712590) are the famous
+  older AI overhauls, but their Workshop pages were last updated in 2024. Do not
+  assume they work on 4.6.2; prefer Stellar AI for the current patch.
+- Do not run multiple AI overhauls together. Stellar AI's page explicitly says
+  other AI overhauls need compatibility patches and that economy/personality/
+  diplomacy overhauls can conflict.
 
 ## Role-play and dialogue
 
