@@ -55,6 +55,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 Python 3.9+ is supported. There are no third-party Python dependencies.
 
 MCP client configuration: [docs/MCP.md](docs/MCP.md).
+macOS performance notes: [docs/MAC_PERFORMANCE.md](docs/MAC_PERFORMANCE.md).
 
 ## Design at a glance
 
@@ -101,6 +102,7 @@ docs/
   ARCHITECTURE.md
   ECOSYSTEM.md   existing projects and mods worth reusing
   MAC_BRIDGE.md  the macOS native-bridge plan
+  MAC_PERFORMANCE.md macOS CPU tuning and the multithread plugin
   MCP.md         MCP tool and client configuration
   ROADMAP.md
   TESTING.md     testing with and without a running game
