@@ -60,18 +60,49 @@ bash ./install_macos.sh
 ```
 
 The installer writes to `~/Library/Application Support/Stellaris_MT/` and does
-not modify `Stellaris.app`. It prints a Steam launch option. On a 4P+6E M5, the
-dry run produced:
+not modify `Stellaris.app`.
+
+### Important macOS Steam pitfall
+
+The installer also prints a line in the form:
 
 ```text
-DYLD_INSERT_LIBRARIES="/Users/<you>/Library/Application Support/Stellaris_MT/libstellaris_mt.dylib" %command% -threads=4
+DYLD_INSERT_LIBRARIES="..." %command% -threads=4
 ```
 
-Paste that into Steam -> Stellaris -> Properties -> General -> Launch Options.
-Start the game through Steam normally.
+That is Linux-style environment assignment. The macOS Steam client does not
+run launch options through a shell, so this form fails with:
 
-Verify: look for `stellaris_mt.log` and a line containing
-`Stellaris v4.6.2 (9281) arm64 verified`.
+```text
+Failed to start process for this game: OS error 260
+```
+
+Use one of these instead.
+
+**Option A — direct launcher (tested):**
+
+```bash
+open "$HOME/Library/Application Support/Stellaris_MT/run_stellaris_mt_macos.command"
+```
+
+or double-click `run_stellaris_mt_macos.command` in Finder.
+
+**Option B — Steam launches the tested wrapper script:**
+
+Clear the old environment-assignment line and use:
+
+```text
+/bin/bash "/Users/<you>/Library/Application Support/Stellaris_MT/run_stellaris_mt_macos.command"
+```
+
+The script sets `DYLD_INSERT_LIBRARIES`, passes `-threads=<P>` and
+`-NSAppSleepDisabled YES`, and launches the game itself. Steam overlay/playtime
+tracking may differ from a normal Steam launch; the direct launcher is the
+verified path.
+
+Verify: look for `stellaris_mt.log` in the game directory and a line containing
+`Stellaris v4.6.2 (9281) arm64 verified`, plus `READY modules_installed=6/6`
+and `hooks_failed=0`.
 
 Uninstall:
 
@@ -79,7 +110,7 @@ Uninstall:
 bash ./install_macos.sh --uninstall
 ```
 
-Then clear the Steam launch option.
+Then clear any Steam launch option.
 
 The plugin uses P-cores for the main simulation worker pool and E-cores for
 background worker batches through different QoS classes. Its own configuration
