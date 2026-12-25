@@ -53,16 +53,35 @@ trademark of Paradox Interactive AB.
   Agenda** view (`council_agenda`, `situations`, `current_research`,
   `incoming_actions`, `build_queues`, `first_contacts`, `focus_cards`,
   `policy_cooldowns`, `trade_deal_schedule`).
-- **Native player-legal engine commands** (33/33 dumped factories including
+- **Native player-legal engine commands** (73/73 dumped factories including
   `CPauseGame`, `CSetPolicyCommand`, `CResearchTechnologyCommand`,
-  `CCancelResearchCommand`, `CToggleAutoResearchCommand`,
+  `CCancelResearchTechnologyCommand`, `CAutoResearchTechnologyCommand`,
   `CSetColonyTypeCommand`, `CSetCouncilAgendaCommand`, `CFinishAgendaCommand`,
   `CEarlyFinishAgendaCommand`, `CAddEdictCommand`, `CRemoveEdictCommand`,
   `CCountryActivateTraditionCommand`, `CCountryActivateAscensionPerkCommand`,
   `CActivateRelicCommand`, `CIncreasePlanetaryAscensionTierCommand`,
-  `CSetSituationApproachCommand`) with real localized `IsValid(&reason)`
-  refusal strings (`player_legal_only=True` refuses console cheat fallbacks
-  for the player empire).
+  `CSetSituationApproachCommand`, `CEnactDecisionCommand`,
+  `CAddBuildableToQueueCommand` + `CBuildable*`, market trades, Galactic
+  Community resolutions, diplomacy, claims, fleets, leaders, and vassals) with
+  real localized `IsValid(&reason)` dry-run/refusal strings and verified
+  4.6.2 DB globals (`player_legal_only=True` refuses console cheat fallbacks
+  for the player empire; unverified live event-window pointers remain safely
+  gated with `supported: false`).
+- **Live Attention Loop, `run_until`, Event Risk Tiering & SQLite Campaign
+  Journal** (`attention.py`, `journal.py`, `knowledge.py`): polls live status
+  and pending alerts with drill-down links, injects `[attention]` notes into
+  advisor/MCP responses, pauses & escalates high-risk/unknown modded events
+  even in `full_auto` mode, tracks 12 campaign delta types in SQLite, and
+  persists sanitized intent-only advisor memory.
+- **Galactic Community, Federations, Vassals, Fleets & Starbases**
+  (`models.py`, `save_adapter.py`, `fog_of_war.py`, `projection.py`,
+  `stellaris_fastparse.cpp`): strict Fog-of-War isolation, `kb_v5_` catalogs
+  (resolutions, war goals, buildings, districts), new Military tab
+  (`tab-military`), and `resolve_4x_script_id` governor mapping (~**1.86s**
+  end-to-end load + full projection on 54 MB Stellaris 4.6.2 saves).
+- **Floating Always-On-Top Compact `NSPanel` HUD** (`StellarisCouncilApp.mm`,
+  `?compact=1`): toggle with `Cmd+Shift+H` or topbar button; stays over
+  borderless-windowed Stellaris with shared native voice routing.
 - **Accurate Edict eligibility, Active Research & Unity/Relics progression**
   (`knowledge.py`, `projection.py`, `save_adapter.py`): splits active+eligible
   edicts from locked edicts with unsatisfied reasons (trigger evaluation across
@@ -114,10 +133,12 @@ trademark of Paradox Interactive AB.
   Google Gemini) with standing Governing Doctrine (`执政方针`) and approval modes
   (`advise` / `semi_auto` / `full_auto`).
 - Interactive local **Web Console** (`stellaris-council ui` at `http://127.0.0.1:8765`).
-- **Full MCP v0.2.0 server** (`mcp_server.py`): default read-only `stdio`,
+- **Full MCP v0.3.0 server** (`mcp_server.py`): default read-only `stdio`,
   guarded control over `stdio` (`stellaris-council mcp --control`), and live
-  HTTP JSON-RPC (`POST http://127.0.0.1:8765/mcp`) so any external
-  MCP-compatible agent can inspect and govern your empire.
+  HTTP JSON-RPC (`POST http://127.0.0.1:8765/mcp`) exposing Tools, Resources
+  (`stellaris://status`, `schedule`, `active-events`, `attention`, `deltas`),
+  Prompts (`strategic-briefing`, `event-triage`, `war-prep`), and `[attention]`
+  notes so any external MCP-compatible agent can inspect and govern your empire.
 
 ```bash
 # Build native macOS arm64 bridge dylib & desktop app

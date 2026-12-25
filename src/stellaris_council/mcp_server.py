@@ -20,9 +20,15 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .attention import (
+    build_attention_snapshot,
+    format_attention_note,
+    run_until as run_until_loop,
+)
 from .economy_guard import EconomyAndTradeGuard
 from .fog_of_war import apply_fog_of_war
 from .galaxy import analyze_ai_empires, galaxy_summary
+from .journal import CampaignJournal, derive_campaign_id
 from .knowledge import LocalGameKnowledge, WikiSearcher
 from .localisation import Localisation
 from .models import Action, PlanetDirective
@@ -36,7 +42,7 @@ from .savefile import find_bundled_save, read_save_fast
 from .views import empire_view, player_view, planet_view, state_view
 
 SERVER_NAME = "stellaris-council"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2024-11-05",
@@ -132,6 +138,7 @@ class McpServer:
             getattr(store, "language", "simp_chinese"),
         )
         self.guard = guard or (getattr(strategist, "guard", None) if strategist else None) or EconomyAndTradeGuard()
+        self.journal = getattr(strategist, "journal", None) if strategist else None
         self.tools = self._tool_definitions()
 
     def _masked_state(self):
@@ -162,6 +169,14 @@ class McpServer:
             return self._ok(request_id, {"tools": self.tools})
         if method == "tools/call":
             return self._call_tool(request_id, message.get("params") or {})
+        if method == "resources/list":
+            return self._ok(request_id, {"resources": self._resource_definitions()})
+        if method == "resources/read":
+            return self._read_resource(request_id, message.get("params") or {})
+        if method == "prompts/list":
+            return self._ok(request_id, {"prompts": self._prompt_definitions()})
+        if method == "prompts/get":
+            return self._get_prompt(request_id, message.get("params") or {})
         return self._error(request_id, -32601, f"method not found: {method}")
 
     def _initialize(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -176,7 +191,7 @@ class McpServer:
         )
         return {
             "protocolVersion": protocol_version,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": f"Stellaris Council MCP server. {mode_note}",
         }
@@ -198,16 +213,188 @@ class McpServer:
                     "isError": True,
                 },
             )
+        content: List[Dict[str, str]] = [
+            {
+                "type": "text",
+                "text": json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True),
+            }
+        ]
+        # Append [attention] as a second content block so json.loads(content[0]["text"]) stays intact!
+        if name not in ("get_attention", "get_active_events"):
+            try:
+                state = self._masked_state()
+                bridge = getattr(self.store, "bridge", None)
+                att = build_attention_snapshot(
+                    state,
+                    bridge,
+                    knowledge=self.knowledge,
+                    guard=self.guard,
+                    empire_id=state.player_id,
+                )
+                note = format_attention_note(att)
+                if note:
+                    content.append({"type": "text", "text": note})
+            except Exception:
+                pass
         return self._ok(
             request_id,
             {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True),
-                    }
-                ],
+                "content": content,
                 "isError": False,
+            },
+        )
+
+    def _resource_definitions(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "uri": "stellaris://status",
+                "name": "Game Status",
+                "description": "Live clock, pause/speed, save metadata, and bridge status.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "stellaris://schedule",
+                "name": "Schedule & Agenda",
+                "description": "Council agenda, research progress, situations, diplomatic deadlines, and build queues.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "stellaris://active-events",
+                "name": "Active Events",
+                "description": "Currently open pop-up event windows enriched with risk assessment.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "stellaris://attention",
+                "name": "Attention Snapshot",
+                "description": "Prioritized alerts for open events, idle slots, trade dangers, diplomacy, and wars.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "stellaris://deltas",
+                "name": "Campaign Deltas",
+                "description": "Recent detected campaign events from the SQLite campaign journal.",
+                "mimeType": "application/json",
+            },
+        ]
+
+    def _read_resource(self, request_id: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+        uri = str(params.get("uri") or "").strip()
+        if not uri:
+            return self._error(request_id, -32602, "resources/read requires uri")
+        try:
+            state = self._masked_state()
+            bridge = getattr(self.store, "bridge", None)
+            eid = str(state.player_id or "0")
+            bi = bridge.bridge_info() if (bridge is not None and hasattr(bridge, "bridge_info")) else {}
+            if uri == "stellaris://status":
+                payload: Any = {
+                    "state": state_view(state, include_empires=False),
+                    "bridge": bi,
+                }
+            elif uri == "stellaris://schedule":
+                pend = [p.as_dict() for p in self.strategist.pending_actions.values()] if self.strategist else []
+                payload = project_schedule_and_agenda(
+                    state, eid, knowledge=self.knowledge, pending_actions=pend, bridge_info=bi
+                )
+            elif uri == "stellaris://active-events":
+                att = build_attention_snapshot(state, bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+                payload = {
+                    "supported": att.get("events_supported", False),
+                    "open_event_count": att.get("open_event_count", 0),
+                    "events": att.get("pending_events", []),
+                    "diagnostic": att.get("events_diagnostic", ""),
+                }
+            elif uri == "stellaris://attention":
+                payload = build_attention_snapshot(state, bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+            elif uri == "stellaris://deltas":
+                if self.journal is None:
+                    payload = []
+                else:
+                    cid = derive_campaign_id(state, eid)
+                    payload = self.journal.recent_deltas(campaign_id=cid, limit=30)
+            else:
+                return self._error(request_id, -32002, f"resource not found: {uri}")
+        except Exception as exc:
+            return self._error(request_id, -32603, f"failed to read resource {uri}: {exc}")
+        return self._ok(
+            request_id,
+            {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True),
+                    }
+                ]
+            },
+        )
+
+    def _prompt_definitions(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": "strategic-briefing",
+                "description": "Comprehensive Fog-of-War safe empire briefing covering economy, trade safety, tech, agendas, and immediate priorities.",
+                "arguments": [
+                    {"name": "empire_id", "description": "Optional target empire ID (defaults to player).", "required": False}
+                ],
+            },
+            {
+                "name": "event-triage",
+                "description": "Inspect open pop-up events, verify script risks, and recommend safe player-legal options.",
+                "arguments": [
+                    {"name": "event_id", "description": "Optional specific event key to inspect.", "required": False}
+                ],
+            },
+            {
+                "name": "war-prep",
+                "description": "Audit fleets, starbases, chokepoints, claims, wars, and resource reserves ahead of or during a conflict.",
+                "arguments": [
+                    {"name": "opponent_id", "description": "Optional opponent empire ID.", "required": False}
+                ],
+            },
+        ]
+
+    def _get_prompt(self, request_id: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(params.get("name") or "").strip()
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict):
+            return self._error(request_id, -32602, "prompts/get arguments must be an object")
+        if name == "strategic-briefing":
+            eid = str(args.get("empire_id") or "")
+            target = f"empire {eid}" if eid else "the player empire"
+            text = (
+                f"Deliver a concise strategic briefing for {target}. "
+                "First call `get_attention`, `get_schedule_and_agenda`, `get_trade_safety`, and `get_campaign_deltas`. "
+                "Highlight any open events, trade-deal risks, idle tech/tradition/perk/agenda slots, and recommended next actions. "
+                "Strictly respect Fog-of-War and never guess hidden empire stats."
+            )
+            desc = "Strategic empire briefing prompt"
+        elif name == "event-triage":
+            ev_id = str(args.get("event_id") or "")
+            focus = f" focusing on `{ev_id}`" if ev_id else ""
+            text = (
+                f"Triage currently open Stellaris pop-up events{focus}. "
+                "Call `get_active_events` and for each event key call `lookup_event` (and `lookup_wiki` if unclear). "
+                "Flag any high-risk or unknown modded event as requiring explicit user approval before selecting an option."
+            )
+            desc = "Pop-up event risk triage prompt"
+        elif name == "war-prep":
+            opp = str(args.get("opponent_id") or "")
+            opp_clause = f" against empire `{opp}`" if opp else ""
+            text = (
+                f"Prepare a military readiness assessment{opp_clause}. "
+                "Call `get_fleets_wars`, `get_galaxy_map`, `get_trade_safety`, and `get_ai_empires`. "
+                "Evaluate chokepoints, starbases, fleet posture, claims, and energy/alloy reserves to avoid breaking trade deals during war."
+            )
+            desc = "War preparation and military audit prompt"
+        else:
+            return self._error(request_id, -32602, f"unknown prompt: {name}")
+        return self._ok(
+            request_id,
+            {
+                "description": desc,
+                "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
             },
         )
 
@@ -365,8 +552,228 @@ class McpServer:
             if self.strategist is None or not hasattr(self.strategist, "evolution"):
                 return []
             return self.strategist.evolution.list_proposals()
+        if name == "get_attention":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            bridge = getattr(self.store, "bridge", None)
+            return build_attention_snapshot(state, bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+        if name == "get_active_events":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            bridge = getattr(self.store, "bridge", None)
+            att = build_attention_snapshot(state, bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+            return {
+                "supported": att.get("events_supported", False),
+                "open_event_count": att.get("open_event_count", 0),
+                "events": att.get("pending_events", []),
+                "diagnostic": att.get("events_diagnostic", ""),
+            }
+        if name == "get_campaign_deltas":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            limit = int(arguments.get("limit") or 30)
+            if self.journal is None:
+                return []
+            cid = derive_campaign_id(state, eid)
+            return self.journal.recent_deltas(campaign_id=cid, limit=limit)
+        if name == "get_galactic_community":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_galactic_community", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge)
+            return {"supported": False, "diagnostic": "project_galactic_community unavailable"}
+        if name == "get_diplomacy":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_diplomacy_and_federations", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge)
+            emp = state.empires.get(eid)
+            return {
+                "supported": False,
+                "incoming_actions": list(emp.incoming_actions) if emp else [],
+                "agreements": list(emp.agreements) if emp else [],
+                "relations": list(emp.relations) if emp else [],
+            }
+        if name == "get_fleets_wars":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_fleets_and_wars", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge)
+            emp = state.empires.get(eid)
+            return {
+                "supported": False,
+                "fleets": [f.__dict__ for f in emp.fleets.values()] if emp else [],
+                "wars": list(state.wars or []),
+            }
 
         # ---- Control tools (only when allow_control=True) ----
+        if name == "select_event_option":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(state.player_id or "0")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind="select_event_option",
+                payload={
+                    "window_id": arguments["window_id"],
+                    "option_index": int(arguments["option_index"]),
+                    "event_key": str(arguments.get("event_key") or ""),
+                },
+                rationale=str(arguments.get("rationale") or "MCP select event option"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"event win={arguments['window_id']} opt={arguments['option_index']}", source="mcp")
+
+        if name == "run_until":
+            strat = self._require_control()
+            return run_until_loop(
+                strat.bridge,
+                knowledge=self.knowledge,
+                guard=self.guard,
+                days=int(arguments["days"]) if arguments.get("days") is not None else None,
+                until_date=str(arguments["until_date"]) if arguments.get("until_date") else None,
+                speed=int(arguments["speed"]) if arguments.get("speed") is not None else None,
+                max_seconds=float(arguments.get("max_seconds") or 30.0),
+            )
+
+        if name == "queue_buildable":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            b_kind = str(arguments["kind"])
+            kind_map = {
+                "building": "queue_building",
+                "district": "queue_district",
+                "zone": "queue_zone",
+                "blocker": "clear_blocker",
+                "ship": "queue_ship",
+                "starbase_module": "queue_starbase_module",
+                "starbase_building": "queue_starbase_building",
+                "starbase_upgrade": "upgrade_starbase",
+            }
+            if b_kind not in kind_map:
+                raise ValueError(f"unsupported buildable kind {b_kind!r}")
+            payload = dict(arguments)
+            payload["key"] = str(arguments["key"])
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=kind_map[b_kind],
+                planet_id=str(arguments["planet_id"]) if arguments.get("planet_id") else None,
+                payload=payload,
+                rationale=str(arguments.get("rationale") or f"MCP queue_buildable {b_kind}"),
+                actor="mcp_agent",
+            )
+            if arguments.get("dry_run"):
+                res = strat.bridge.execute(act)
+                return {"dry_run": True, "ok": res.ok, "detail": res.detail}
+            return strat.submit_action(act, summary=f"{b_kind}: {arguments['key']}", source="mcp")
+
+        if name == "dry_run_action":
+            strat = self._require_control()
+            fn = getattr(strat.bridge, "dry_run_command", None)
+            if callable(fn):
+                return fn(str(arguments["command_class"]), dict(arguments.get("fields") or {}))
+            return {"valid": False, "command": str(arguments["command_class"]), "reason": "dry_run_command_unavailable"}
+
+        if name == "galcom_action":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            op = str(arguments["action"])
+            allowed = ("join", "leave", "propose", "support", "oppose", "abstain", "withdraw", "veto", "freeze")
+            if op not in allowed:
+                raise ValueError(f"unsupported galcom action {op!r}")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=f"galcom_{op}",
+                payload=dict(arguments.get("payload") or {}),
+                rationale=str(arguments.get("rationale") or f"MCP galcom {op}"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"galcom {op}", source="mcp")
+
+        if name == "diplomacy_action":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            op = str(arguments["action"])
+            if op not in ("propose", "respond", "vote"):
+                raise ValueError(f"unsupported diplomacy action {op!r}")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=f"diplo_{op}",
+                payload=dict(arguments.get("payload") or {}),
+                rationale=str(arguments.get("rationale") or f"MCP diplomacy {op}"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"diplo {op}", source="mcp")
+
+        if name == "fleet_action":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            kind = str(arguments["action"])
+            allowed = (
+                "add_claim",
+                "remove_claim",
+                "merge_fleets",
+                "fleet_upgrade",
+                "fleet_cancel_orders",
+                "fleet_orbit",
+                "fleet_move",
+                "fleet_survey",
+                "fleet_build_station",
+                "fleet_colonize",
+                "fleet_research_anomalies",
+                "fleet_land_armies",
+                "fleet_bombard_stance",
+                "reinforce_fleet",
+                "switch_fleet_stance",
+            )
+            if kind not in allowed:
+                raise ValueError(f"unsupported fleet action {kind!r}")
+            payload = dict(arguments.get("payload") or {})
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=kind,
+                planet_id=str(payload["planet_id"]) if payload.get("planet_id") else None,
+                payload=payload,
+                rationale=str(arguments.get("rationale") or f"MCP fleet {kind}"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"fleet {kind}", source="mcp")
+
+        if name == "market_trade":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            op = str(arguments["action"])
+            if op not in ("market_buy", "market_sell", "add_monthly_trade", "remove_monthly_trade"):
+                raise ValueError(f"unsupported market action {op!r}")
+            payload = dict(arguments.get("payload") or {})
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=op,
+                payload=payload,
+                rationale=str(arguments.get("rationale") or f"MCP market {op}"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"market {op}", source="mcp")
         if name == "set_strategy_playbooks":
             strat = self._require_control()
             ids = [str(x) for x in (arguments.get("enabled_ids") or [])]
@@ -833,11 +1240,210 @@ class McpServer:
                 "description": "List pending and historical self-evolution code proposals for this console.",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
+            {
+                "name": "get_attention",
+                "description": "Return live attention snapshot: open pop-up events, idle tech/tradition/perk/agenda slots, trade risks, incoming diplomacy, and active wars.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_active_events",
+                "description": "Return currently open pop-up event windows enriched with script risk assessment.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_campaign_deltas",
+                "description": "Return recent campaign journal deltas (wars, techs, traditions, perks, deficit flips, colonies, relics, deals, leaders).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "empire_id": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_galactic_community",
+                "description": "Return Fog-of-War safe Galactic Community state and resolutions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_diplomacy",
+                "description": "Return Fog-of-War safe federations, vassal/overlord agreements, incoming diplomatic offers, and relations.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_fleets_wars",
+                "description": "Return player-visible fleets, fleet templates, starbases, claims, and active wars.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
         ]
 
         if self.allow_control:
             tools.extend(
                 [
+                    {
+                        "name": "select_event_option",
+                        "description": "Select an enabled option in an open pop-up event window (high-risk events pause and require approval even in full_auto).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "window_id": {"type": ["string", "integer"]},
+                                "option_index": {"type": "integer"},
+                                "event_key": {"type": "string"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["window_id", "option_index"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "run_until",
+                        "description": "Unpause and advance until an event pop-up, game self-pause, target date, or timeout.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "days": {"type": "integer"},
+                                "until_date": {"type": "string"},
+                                "speed": {"type": "integer"},
+                                "max_seconds": {"type": "number"},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "queue_buildable",
+                        "description": "Queue or dry-run a player-legal buildable (building, district, zone, blocker, ship, starbase_module, starbase_building, starbase_upgrade).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "kind": {
+                                    "type": "string",
+                                    "enum": [
+                                        "building",
+                                        "district",
+                                        "zone",
+                                        "blocker",
+                                        "ship",
+                                        "starbase_module",
+                                        "starbase_building",
+                                        "starbase_upgrade",
+                                    ],
+                                },
+                                "key": {"type": "string"},
+                                "planet_id": {"type": "string"},
+                                "colony_id": {"type": "integer"},
+                                "queue_id": {"type": "integer"},
+                                "zone_id": {"type": "integer"},
+                                "design_id": {"type": "integer"},
+                                "deposit_id": {"type": "integer"},
+                                "dry_run": {"type": "boolean"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["kind", "key"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "dry_run_action",
+                        "description": "Construct and validate a native engine command via IsValid() without executing it.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "command_class": {"type": "string"},
+                                "fields": {"type": "object"},
+                            },
+                            "required": ["command_class"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "galcom_action",
+                        "description": "Execute a player-legal Galactic Community action.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["join", "leave", "propose", "support", "oppose", "abstain", "withdraw", "veto", "freeze"],
+                                },
+                                "payload": {"type": "object"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["action"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "diplomacy_action",
+                        "description": "Propose, respond to, or vote on a player-legal diplomatic action.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "action": {"type": "string", "enum": ["propose", "respond", "vote"]},
+                                "payload": {"type": "object"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["action"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "fleet_action",
+                        "description": "Execute a player-legal fleet or system claim action.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "action": {"type": "string"},
+                                "payload": {"type": "object"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["action"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "market_trade",
+                        "description": "Execute a guarded market buy, sell, or monthly trade command.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "action": {
+                                    "type": "string",
+                                    "enum": ["market_buy", "market_sell", "add_monthly_trade", "remove_monthly_trade"],
+                                },
+                                "payload": {"type": "object"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["action"],
+                            "additionalProperties": False,
+                        },
+                    },
                     {
                         "name": "set_strategy_playbooks",
                         "description": "Update which Stellaris strategy playbook modules are injected into the LLM.",

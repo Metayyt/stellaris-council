@@ -773,9 +773,29 @@ def _extract_systems(
         planet_ids = [v for v in sys_blk.get_all("planet") if isinstance(v, str)]
         flags_blk = sys_blk.get_block("flags")
         flags = list(flags_blk.keys()) if flags_blk is not None else []
+        claims: List[Dict[str, Any]] = []
+        claims_blk = sys_blk.get_block("claims")
+        if claims_blk is not None:
+            for cl in claims_blk.anonymous_blocks():
+                owner_cl = cl.scalar("owner")
+                if owner_cl:
+                    claims.append(
+                        {
+                            "owner": owner_cl,
+                            "date": cl.scalar("date") or "",
+                            "claims": _int(cl.scalar("claims"), 1),
+                        }
+                    )
         owner = starbase_owner_by_sys.get(sys_id)
         if not owner and sbs_block is not None:
             sb_id = sys_blk.scalar("starbase")
+            if not sb_id or sb_id == "4294967295":
+                sbs_list = sys_blk.get_block("starbases")
+                if sbs_list is not None:
+                    for _, cand in sbs_list.entries:
+                        if isinstance(cand, str) and cand != "4294967295":
+                            sb_id = cand
+                            break
             if sb_id and sb_id != "4294967295":
                 sb_obj = sbs_block.get_block(sb_id)
                 if sb_obj is not None:
@@ -798,6 +818,7 @@ def _extract_systems(
             bypasses=bypasses,
             planet_ids=planet_ids,
             flags=flags,
+            claims=claims,
         )
     return systems
 
@@ -840,8 +861,363 @@ def _extract_fleets(
             military_power=_float(fblk.scalar("military_power")),
             is_civilian=fblk.scalar("civilian") == "yes",
             stance=fblk.scalar("fleet_stance") or "",
+            ground_support_stance=fblk.scalar("ground_support_stance") or "",
+            ship_class=fblk.scalar("ship_class") or "",
         )
     return fleets
+
+
+def _extract_galactic_community(root: ClausewitzBlock) -> Dict[str, Any]:
+    gc = root.get_block("galactic_community")
+    if gc is None:
+        return {}
+    members = _extract_str_list(gc.get_block("members"))
+    council = _extract_str_list(gc.get_block("council"))
+    passed: List[str] = []
+    for key in ("passed_resolutions", "resolution_passed"):
+        blk = gc.get_block(key)
+        if blk is not None:
+            passed.extend(_extract_str_list(blk))
+    proposed: List[Dict[str, Any]] = []
+    prop_blk = gc.get_block("proposed_resolutions") or gc.get_block("resolutions")
+    if prop_blk is not None:
+        for _, item in prop_blk.entries:
+            if isinstance(item, ClausewitzBlock):
+                rtype = item.scalar("type") or item.scalar("resolution") or ""
+                if not rtype:
+                    continue
+                proposed.append(
+                    {
+                        "type": rtype,
+                        "proposer": item.scalar("proposer") or item.scalar("country") or "",
+                        "target": item.scalar("target") or "",
+                        "supporters": _extract_str_list(item.get_block("supporters")),
+                        "opposers": _extract_str_list(item.get_block("opposers")),
+                    }
+                )
+    senate_floor = gc.get_block("senate_floor")
+    floor_info: Dict[str, Any] = {}
+    if senate_floor is not None:
+        floor_info = {
+            "type": senate_floor.scalar("type") or "",
+            "proposer": senate_floor.scalar("proposer") or "",
+            "days_left": _int(senate_floor.scalar("days_left") or senate_floor.scalar("timer")),
+            "supporters": _extract_str_list(senate_floor.get_block("supporters")),
+            "opposers": _extract_str_list(senate_floor.get_block("opposers")),
+        }
+    ef_blk = gc.get_block("emergency_fund")
+    return {
+        "formed": bool(members or gc.scalar("formed") == "yes" or passed or proposed),
+        "election": _int(gc.scalar("election")),
+        "could_end_senate_session": gc.scalar("could_end_senate_session") == "yes",
+        "custodian": gc.scalar("custodian") or "",
+        "emperor": gc.scalar("emperor") or "",
+        "members": members,
+        "council": council,
+        "passed_resolutions": passed,
+        "proposed_resolutions": proposed,
+        "senate_floor": floor_info,
+        "emergency_fund": (
+            {
+                "balance": _float(ef_blk.scalar("balance")),
+                "contribution_rate": _float(ef_blk.scalar("contribution_rate")),
+                "is_active": ef_blk.scalar("is_active") == "yes",
+            }
+            if ef_blk is not None
+            else {}
+        ),
+    }
+
+
+def _extract_federations(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, Dict[str, Any]]:
+    fed_root = root.get_block("federation")
+    if fed_root is None:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for fid, fblk in fed_root.entries:
+        if fid is None or not isinstance(fblk, ClausewitzBlock):
+            continue
+        prog = fblk.get_block("federation_progression") or ClausewitzBlock()
+        laws_blk = prog.get_block("laws")
+        laws = (
+            {k: v for k, v in laws_blk.entries if k and isinstance(v, str)}
+            if laws_blk is not None
+            else {}
+        )
+        perks: List[str] = []
+        perks_blk = prog.get_block("perks")
+        if perks_blk is not None:
+            for item in perks_blk.anonymous_blocks():
+                pt = item.scalar("type")
+                if pt:
+                    perks.append(pt)
+        members = _extract_str_list(fblk.get_block("members"))
+        associates = _extract_str_list(fblk.get_block("associates"))
+        out[fid] = {
+            "id": fid,
+            "name": _resolve_name(fblk.get_block("name"), localisation, f"federation_{fid}"),
+            "type": prog.scalar("federation_type") or fblk.scalar("federation_type") or "",
+            "level": _int(prog.scalar("levels"), 1),
+            "experience": _float(prog.scalar("experience")),
+            "cohesion": _float(prog.scalar("cohesion")),
+            "leader": fblk.scalar("leader") or "",
+            "members": members,
+            "associates": associates,
+            "laws": laws,
+            "perks": perks,
+            "succession_type": prog.scalar("succession_type") or "",
+            "succession_term": prog.scalar("succession_term") or "",
+            "start_date": fblk.scalar("start_date") or "",
+        }
+    return out
+
+
+def _extract_agreements(root: ClausewitzBlock) -> List[Dict[str, Any]]:
+    top = root.get_block("agreements")
+    if top is None:
+        return []
+    sub = top.get_block("agreements") or top
+    out: List[Dict[str, Any]] = []
+    for aid, ablk in sub.entries:
+        if aid is None or not isinstance(ablk, ClausewitzBlock):
+            continue
+        owner = ablk.scalar("owner") or ""
+        target = ablk.scalar("target") or ""
+        if not owner and not target:
+            continue
+        term_blk = ablk.get_block("term_data") or ClausewitzBlock()
+        discrete = term_blk.get_block("discrete_terms")
+        terms: Dict[str, str] = {}
+        if discrete is not None:
+            for item in discrete.anonymous_blocks():
+                tk = item.scalar("key")
+                tv = item.scalar("value")
+                if tk and tv:
+                    terms[tk] = tv
+        out.append(
+            {
+                "id": aid,
+                "owner": owner,
+                "target": target,
+                "preset": ablk.scalar("preset") or "",
+                "loyalty": _float(ablk.scalar("loyalty")),
+                "start_date": ablk.scalar("start_date") or "",
+                "terms": terms,
+            }
+        )
+    return out
+
+
+def _extract_starbases(
+    root: ClausewitzBlock,
+    all_fleets: Dict[str, FleetInfo],
+    fleet_owner_by_id: Dict[str, str],
+    systems: Dict[str, StarSystem],
+) -> Dict[str, List[Dict[str, Any]]]:
+    sb_mgr = root.get_block("starbase_mgr")
+    sbs = sb_mgr.get_block("starbases") if sb_mgr is not None else None
+    if sbs is None:
+        return {}
+
+    # Build reverse map from galactic_object.<sys_id>.starbases
+    sb_to_sys: Dict[str, str] = {}
+    go_root = root.get_block("galactic_object")
+    if go_root is not None:
+        for sys_id, sys_blk in go_root.entries:
+            if sys_id is None or not isinstance(sys_blk, ClausewitzBlock):
+                continue
+            sb_single = sys_blk.scalar("starbase")
+            if sb_single and sb_single != "4294967295":
+                sb_to_sys[sb_single] = sys_id
+            sb_list = sys_blk.get_block("starbases")
+            if sb_list is not None:
+                for _, cand in sb_list.entries:
+                    if isinstance(cand, str) and cand != "4294967295":
+                        sb_to_sys[cand] = sys_id
+
+    by_owner: Dict[str, List[Dict[str, Any]]] = {}
+    for sb_id, sb_blk in sbs.entries:
+        if sb_id is None or not isinstance(sb_blk, ClausewitzBlock):
+            continue
+        station_id = sb_blk.scalar("station") or ""
+        fleet = all_fleets.get(station_id) if station_id else None
+        sys_id = (
+            sb_blk.scalar("system")
+            or sb_to_sys.get(sb_id)
+            or (fleet.system_id if fleet else None)
+            or ""
+        )
+        owner = (
+            sb_blk.scalar("owner")
+            or (fleet_owner_by_id.get(station_id) if station_id else "")
+            or (fleet.owner_id if fleet else "")
+            or (systems[sys_id].owner_id if sys_id in systems and systems[sys_id].owner_id else "")
+        )
+        if sys_id in systems and owner and not systems[sys_id].owner_id:
+            systems[sys_id].owner_id = owner
+        mods_blk = sb_blk.get_block("modules")
+        modules = [v for _, v in mods_blk.entries if isinstance(v, str)] if mods_blk else []
+        bld_blk = sb_blk.get_block("buildings")
+        buildings = [v for _, v in bld_blk.entries if isinstance(v, str)] if bld_blk else []
+        row = {
+            "id": sb_id,
+            "system_id": sys_id,
+            "system_name": systems[sys_id].name if sys_id in systems else "",
+            "owner_id": owner,
+            "level": sb_blk.scalar("level") or "",
+            "type": sb_blk.scalar("type") or "",
+            "modules": modules,
+            "buildings": buildings,
+            "build_queue": sb_blk.scalar("build_queue") or "",
+            "shipyard_build_queue": sb_blk.scalar("shipyard_build_queue") or "",
+            "station_fleet_id": station_id,
+        }
+        if owner:
+            by_owner.setdefault(owner, []).append(row)
+    return by_owner
+
+
+def _extract_fleet_templates(
+    root: ClausewitzBlock,
+    all_fleets: Dict[str, FleetInfo],
+    fleet_owner_by_id: Dict[str, str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    ft_root = root.get_block("fleet_template")
+    if ft_root is None:
+        return {}
+    by_owner: Dict[str, List[Dict[str, Any]]] = {}
+    for tid, tblk in ft_root.entries:
+        if tid is None or not isinstance(tblk, ClausewitzBlock):
+            continue
+        fid = tblk.scalar("fleet") or ""
+        owner = fleet_owner_by_id.get(fid, "") or (all_fleets[fid].owner_id if fid in all_fleets else "")
+        if not owner:
+            continue
+        designs: List[Dict[str, Any]] = []
+        ftd = tblk.get_block("fleet_template_design")
+        if ftd is not None:
+            for item in ftd.anonymous_blocks():
+                impl = item.get_block("ship_design_implementation")
+                designs.append(
+                    {
+                        "design": impl.scalar("design") if impl else "",
+                        "upgrade": impl.scalar("upgrade") if impl else "",
+                        "count": _int(item.scalar("count"), 1),
+                    }
+                )
+        hb = tblk.get_block("home_base")
+        orb = hb.get_block("orbitable") if hb else None
+        home_sb = orb.scalar("starbase") if orb else ""
+        all_q = tblk.get_block("all_queued")
+        queued_count = len(all_q.entries) if all_q else 0
+        by_owner.setdefault(owner, []).append(
+            {
+                "id": tid,
+                "fleet_id": fid,
+                "fleet_name": all_fleets[fid].name if fid in all_fleets else "",
+                "home_starbase_id": home_sb or "",
+                "fleet_size": _int(tblk.scalar("fleet_size")),
+                "queued_count": queued_count,
+                "designs": designs,
+            }
+        )
+    return by_owner
+
+
+def _extract_archaeological_sites(
+    root: ClausewitzBlock,
+    planet_map: ClausewitzBlock,
+    systems: Dict[str, StarSystem],
+    localisation: Optional[Localisation],
+) -> List[Dict[str, Any]]:
+    top = root.get_block("archaeological_sites")
+    if top is None:
+        return []
+    sites_blk = top.get_block("sites") or top
+    out: List[Dict[str, Any]] = []
+    for sid, sblk in sites_blk.entries:
+        if sid is None or not isinstance(sblk, ClausewitzBlock):
+            continue
+        loc = sblk.get_block("location")
+        loc_id = loc.scalar("id") if loc else ""
+        sys_id = ""
+        if loc_id:
+            pblk = planet_map.get_block(loc_id)
+            if pblk is not None:
+                coord = pblk.get_block("coordinate")
+                if coord is not None:
+                    origin = coord.scalar("origin") or ""
+                    if origin and origin != "4294967295":
+                        sys_id = origin
+        stype = sblk.scalar("type") or ""
+        label = localisation.resolve(stype, stype) if localisation else stype
+        last_exc = sblk.scalar("last_excavator_country") or ""
+        if last_exc == "4294967295":
+            last_exc = ""
+        exc_fleet = sblk.scalar("excavator_fleet") or ""
+        if exc_fleet == "4294967295":
+            exc_fleet = ""
+        out.append(
+            {
+                "id": sid,
+                "type": stype,
+                "label": label or stype,
+                "location_planet_id": loc_id or "",
+                "system_id": sys_id,
+                "system_name": systems[sys_id].name if sys_id in systems else "",
+                "index": _int(sblk.scalar("index")),
+                "clues": _int(sblk.scalar("clues")),
+                "days_left": _int(sblk.scalar("days_left")),
+                "difficulty": _int(sblk.scalar("difficulty")),
+                "last_excavator_country": last_exc,
+                "excavator_fleet": exc_fleet,
+                "visible_to": _extract_str_list(sblk.get_block("visible_to")),
+            }
+        )
+    return out
+
+
+def _extract_astral_rifts(
+    root: ClausewitzBlock,
+    systems: Dict[str, StarSystem],
+    localisation: Optional[Localisation],
+) -> List[Dict[str, Any]]:
+    top = root.get_block("astral_rifts")
+    if top is None:
+        return []
+    rifts_blk = top.get_block("rifts")
+    if rifts_blk is None:
+        return []
+    out: List[Dict[str, Any]] = []
+    for rid, rblk in rifts_blk.entries:
+        if rid is None or not isinstance(rblk, ClausewitzBlock):
+            continue
+        loc = rblk.get_block("location") or rblk.get_block("coordinate")
+        sys_id = (loc.scalar("origin") or loc.scalar("system") or "") if loc else ""
+        if sys_id == "4294967295":
+            sys_id = ""
+        rtype = rblk.scalar("type") or rblk.scalar("event_pool") or ""
+        label = localisation.resolve(rtype, rtype) if localisation else rtype
+        owner = rblk.scalar("owner") or rblk.scalar("explorer_country") or ""
+        if owner == "4294967295":
+            owner = ""
+        out.append(
+            {
+                "id": rid,
+                "type": rtype,
+                "label": label or rtype,
+                "system_id": sys_id,
+                "system_name": systems[sys_id].name if sys_id in systems else "",
+                "owner": owner,
+                "stage": _int(rblk.scalar("stage") or rblk.scalar("index")),
+                "difficulty": _int(rblk.scalar("difficulty")),
+                "visible_to": _extract_str_list(rblk.get_block("visible_to")),
+            }
+        )
+    return out
 
 
 def _extract_wars(root: ClausewitzBlock, localisation: Optional[Localisation]) -> List[Dict[str, Any]]:
@@ -915,10 +1291,34 @@ def game_state_from_save(
     fc_top = root.get_block("first_contacts")
     fc_db = (fc_top.get_block("contacts") or fc_top) if fc_top is not None else None
 
+    # Pre-index fleet ownership from country.fleets_manager.owned_fleets (4.6.2 omits fleet.owner).
+    fleet_owner_by_id: Dict[str, str] = {}
+    for cid, cblk in countries.entries:
+        if cid is None or not isinstance(cblk, ClausewitzBlock):
+            continue
+        fm = cblk.get_block("fleets_manager")
+        of = fm.get_block("owned_fleets") if fm is not None else None
+        if of is None:
+            continue
+        for entry in of.anonymous_blocks():
+            fid = entry.scalar("fleet")
+            if fid:
+                fleet_owner_by_id[fid] = cid
+
     systems = _extract_systems(root, localisation)
     trade_deals = _extract_trade_deals(root)
     all_fleets = _extract_fleets(root, localisation)
+    for fid, fobj in all_fleets.items():
+        if not fobj.owner_id and fid in fleet_owner_by_id:
+            fobj.owner_id = fleet_owner_by_id[fid]
     wars = _extract_wars(root, localisation)
+    galactic_community = _extract_galactic_community(root)
+    federations = _extract_federations(root, localisation)
+    agreements = _extract_agreements(root)
+    starbases_by_owner = _extract_starbases(root, all_fleets, fleet_owner_by_id, systems)
+    fleet_templates_by_owner = _extract_fleet_templates(root, all_fleets, fleet_owner_by_id)
+    archaeological_sites = _extract_archaeological_sites(root, planet_map, systems, localisation)
+    astral_rifts = _extract_astral_rifts(root, systems, localisation)
     situations_by_country = _extract_situations_by_country(root, localisation)
     queues_by_owner = _extract_build_queues_by_owner(root)
     leaders_by_country = _extract_leaders_by_country(root, localisation)
@@ -1081,6 +1481,24 @@ def game_state_from_save(
         c_market = market_by_country.get(country_id, [])
         trad_cats = _extract_str_list(country.get_block("tradition_categories"))
         c_relics = _extract_str_list(country.get_block("relics"))
+        fed_raw = country.scalar("federation")
+        fed_id = fed_raw if (fed_raw and fed_raw != "4294967295") else None
+        diplo_weight = _float(country.get("diplo_weight") or country.get("diplomatic_weight"))
+        c_starbases = starbases_by_owner.get(country_id, [])
+        c_templates = fleet_templates_by_owner.get(country_id, [])
+        c_agreements = [
+            ag for ag in agreements if ag.get("owner") == country_id or ag.get("target") == country_id
+        ]
+        c_arch_sites = [
+            s for s in archaeological_sites
+            if country_id in (s.get("visible_to") or [])
+            or s.get("last_excavator_country") == country_id
+        ]
+        c_rifts = [
+            r for r in astral_rifts
+            if country_id in (r.get("visible_to") or [])
+            or r.get("owner") == country_id
+        ]
 
         # Attach active planet build queues onto owned Planet objects
         for bq in build_queues:
@@ -1128,6 +1546,7 @@ def game_state_from_save(
             fleets=empire_fleets,
             trade_deal_ids=trade_deal_ids,
             rivals=rivals,
+            agreements=c_agreements,
             casus_belli=casus_belli,
             is_ai=(country_id != player_country),
             country_type=country_type,
@@ -1149,6 +1568,12 @@ def game_state_from_save(
             leaders=c_leaders,
             factions=c_factions,
             monthly_market_trades=c_market,
+            federation_id=fed_id,
+            diplomatic_weight=diplo_weight,
+            starbases=c_starbases,
+            fleet_templates=c_templates,
+            archaeological_sites=c_arch_sites,
+            astral_rifts=c_rifts,
         )
 
     # Mark chokepoints on systems graph
@@ -1166,5 +1591,10 @@ def game_state_from_save(
         systems=systems,
         trade_deals=trade_deals,
         wars=wars,
+        galactic_community=galactic_community,
+        federations=federations,
+        agreements=agreements,
+        archaeological_sites=archaeological_sites,
+        astral_rifts=astral_rifts,
         cheated_on_save=cheated,
     )

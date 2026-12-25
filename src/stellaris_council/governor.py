@@ -32,6 +32,87 @@ PLAN_RULES: Dict[str, DesignationPlan] = {
     "fortress_world": DesignationPlan("stronghold", "fortress"),
 }
 
+STELLARIS_4X_SCRIPT_MAP: Dict[str, Dict[str, str]] = {
+    "building": {
+        "research_lab": "building_research_lab_1",
+        "foundry": "building_foundry_1",
+        "alloy_foundry": "building_foundry_1",
+        "civilian_industry": "building_factory_1",
+        "factory": "building_factory_1",
+        "food_processing": "building_food_processing_facility",
+        "mineral_purification": "building_mineral_purification_plant",
+        "energy_grid": "building_energy_grid",
+        "commercial_zone": "building_commercial_zone",
+        "holo_theatre": "building_holo_theatres",
+        "holo_theatres": "building_holo_theatres",
+        "stronghold": "building_stronghold",
+        "bureaucratic": "building_bureaucratic_1",
+        "autochthon_monument": "building_autochthon_monument",
+        "robot_assembly": "building_robot_assembly_plant",
+        "gene_clinic": "building_clinic",
+        "precinct_house": "building_precinct_house",
+        "clone_vats": "building_clone_vats",
+        "medical_worker": "building_clinic",
+        "temple": "building_temple",
+        "sensor_relay": "building_hyper_entertainment_forum",
+    },
+    "district": {
+        "city": "district_city",
+        "mining": "district_mining",
+        "generator": "district_generator",
+        "agriculture": "district_farming",
+        "farming": "district_farming",
+        "industrial": "district_industrial",
+        "fortress": "district_city",
+        "nexus": "district_nexus",
+        "hive": "district_hive",
+        "arcology_housing": "district_arcology_housing",
+        "arcology_arms": "district_arcology_arms_industry",
+        "arcology_civilian": "district_arcology_civilian_industry",
+        "rw_city": "district_rw_city",
+        "rw_science": "district_rw_science",
+    },
+}
+
+_KIND_ALIASES: Dict[str, str] = {
+    "queue_building": "building",
+    "build_amenity": "building",
+    "queue_district": "district",
+    "building": "building",
+    "district": "district",
+}
+
+
+def resolve_4x_script_id(kind: str, key: str) -> str:
+    """Resolve an abstract governor ID (e.g. ``research_lab``) to a Stellaris 4.x script ID."""
+    clean_key = (key or "").strip()
+    if not clean_key:
+        return ""
+    norm_kind = _KIND_ALIASES.get((kind or "").strip().lower(), (kind or "").strip().lower())
+    # Already a real Clausewitz script identifier.
+    if clean_key.startswith(
+        (
+            "building_",
+            "district_",
+            "zone_",
+            "d_",
+            "sb_",
+            "sm_",
+            "decision_",
+            "ship_",
+            "starbase_",
+        )
+    ):
+        return clean_key
+    table = STELLARIS_4X_SCRIPT_MAP.get(norm_kind, {})
+    if clean_key in table:
+        return table[clean_key]
+    if norm_kind == "building":
+        return f"building_{clean_key}"
+    if norm_kind == "district":
+        return f"district_{clean_key}"
+    return clean_key
+
 
 class PlanetGovernor:
     """Translate one high-level directive into deterministic game actions."""

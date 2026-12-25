@@ -34,6 +34,8 @@
 #include <functional>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <mutex>
 #include <pthread.h>
 #include <sstream>
@@ -256,18 +258,94 @@ using FnCmdDtorDel = void (*)(void* self);
 using FnCmdIsValid = bool (*)(void* self, void* out_reason_or_null);
 using FnCmdGetType = uint32_t (*)(const void* self);
 
-static std::string ReadLibcppString(const uint8_t* raw24) {
+// ---------------------------------------------------------------------------
+// Safe memory reads via mach_vm_read_overwrite (never SIGSEGVs on stale ptrs)
+// ---------------------------------------------------------------------------
+
+static bool SafeReadBytes(uintptr_t addr, void* dst, size_t len) {
+    if (addr < 0x10000ULL || !dst || len == 0) return false;
+    mach_vm_size_t out_size = 0;
+    kern_return_t kr = mach_vm_read_overwrite(
+        mach_task_self(),
+        static_cast<mach_vm_address_t>(addr),
+        static_cast<mach_vm_size_t>(len),
+        reinterpret_cast<mach_vm_address_t>(dst),
+        &out_size
+    );
+    return kr == KERN_SUCCESS && out_size == static_cast<mach_vm_size_t>(len);
+}
+
+template <typename T>
+static bool SafeRead(uintptr_t addr, T* out) {
+    return SafeReadBytes(addr, out, sizeof(T));
+}
+
+static std::string SafeReadLibcppString(uintptr_t raw24_addr) {
+    uint8_t raw24[24]{};
+    if (!SafeReadBytes(raw24_addr, raw24, sizeof(raw24))) return "";
     int8_t tag = static_cast<int8_t>(raw24[23]);
     if (tag >= 0) {
         size_t len = static_cast<size_t>(tag);
         if (len > 22) len = 22;
         return std::string(reinterpret_cast<const char*>(raw24), len);
     }
-    const char* heap_ptr = *reinterpret_cast<const char* const*>(raw24);
-    uint64_t len = *reinterpret_cast<const uint64_t*>(raw24 + 8);
-    if (!heap_ptr || len > 65536) return "";
-    return std::string(heap_ptr, static_cast<size_t>(len));
+    uintptr_t heap_ptr = 0;
+    uint64_t len = 0;
+    std::memcpy(&heap_ptr, raw24, sizeof(heap_ptr));
+    std::memcpy(&len, raw24 + 8, sizeof(len));
+    if (heap_ptr < 0x10000ULL || len == 0 || len > 65536) return "";
+    std::string out(static_cast<size_t>(len), '\0');
+    if (!SafeReadBytes(heap_ptr, &out[0], static_cast<size_t>(len))) return "";
+    return out;
 }
+
+static std::string ReadLibcppString(const uint8_t* raw24) {
+    return SafeReadLibcppString(reinterpret_cast<uintptr_t>(raw24));
+}
+
+// Stellaris CDate decoding verified from CDate::AddYears (0x00d7ef68):
+//   epoch = 43800000 (0x029c55c0), 8640 ticks/year (12 * 30 * 24).
+static std::string DecodeGameDate(int32_t tick) {
+    constexpr int64_t kEpoch = static_cast<int64_t>(sc::sdk::off::kDateEpochTicks);
+    constexpr int64_t kTicksPerYear = static_cast<int64_t>(sc::sdk::off::kDateTicksPerYear);
+    if (tick < kEpoch || tick > kEpoch + 10000LL * kTicksPerYear) return "";
+    int64_t offset = static_cast<int64_t>(tick) - kEpoch;
+    int64_t year = offset / kTicksPerYear;
+    int64_t days = (offset - year * kTicksPerYear) / 24;
+    int64_t month = (days / 30) + 1;
+    int64_t day = (days % 30) + 1;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%04lld.%02lld.%02lld", year, month, day);
+    return std::string(buf);
+}
+
+static std::string CleanClausewitzText(const std::string& raw) {
+    std::string clean;
+    clean.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '\xC2' && i + 2 < raw.size() && static_cast<unsigned char>(raw[i + 1]) == 0xA7) {
+            i += 2;
+            continue;
+        }
+        if (raw[i] == '\x11' && i + 1 < raw.size()) {
+            i += 1;
+            continue;
+        }
+        clean.push_back(raw[i]);
+    }
+    return clean;
+}
+
+static void FreePdxStringHeapIfLong(uint8_t* pdx_str_40, FnPdxStringFree fn_str_free) {
+    if (!pdx_str_40 || !fn_str_free) return;
+    if (static_cast<int8_t>(pdx_str_40[23]) < 0) {
+        void* hp = *reinterpret_cast<void**>(pdx_str_40);
+        size_t cap = *reinterpret_cast<uint64_t*>(pdx_str_40 + 16) & 0x7FFFFFFFFFFFFFFFULL;
+        if (hp) fn_str_free(pdx_str_40 + 0x18, hp, cap);
+    }
+}
+
+using FnOperatorNew = void* (*)(size_t size);
 
 // ---------------------------------------------------------------------------
 // Global bridge state
@@ -347,14 +425,16 @@ static const sc::sdk::CommandSpec* FindCommandSpec(const std::string& name) {
 
 static void* GetInGameIdler() {
     if (g_bridge.mode != "active" || !g_bridge.exe_base) return nullptr;
-    auto** pp = reinterpret_cast<void**>(g_bridge.exe_base + sc::sdk::glob::kInGameIdlerPtr);
-    return pp ? *pp : nullptr;
+    uintptr_t ptr = 0;
+    if (!SafeRead<uintptr_t>(g_bridge.exe_base + sc::sdk::glob::kInGameIdlerPtr, &ptr)) return nullptr;
+    return reinterpret_cast<void*>(ptr);
 }
 
 static void* GetGameState() {
     if (g_bridge.mode != "active" || !g_bridge.exe_base) return nullptr;
-    auto** pp = reinterpret_cast<void**>(g_bridge.exe_base + sc::sdk::glob::kGameStatePtr);
-    return pp ? *pp : nullptr;
+    uintptr_t ptr = 0;
+    if (!SafeRead<uintptr_t>(g_bridge.exe_base + sc::sdk::glob::kGameStatePtr, &ptr)) return nullptr;
+    return reinterpret_cast<void*>(ptr);
 }
 
 static bool IsSafeToDispatchOnMainThread() {
@@ -362,8 +442,10 @@ static bool IsSafeToDispatchOnMainThread() {
     void* idler = GetInGameIdler();
     if (!idler) return false;
     auto base = reinterpret_cast<uintptr_t>(idler);
-    uint8_t exiting = *reinterpret_cast<uint8_t*>(base + sc::sdk::off::kIdlerExiting);
-    uint8_t mid_tick = *reinterpret_cast<uint8_t*>(base + sc::sdk::off::kIdlerInMidTick);
+    uint8_t exiting = 1;
+    uint8_t mid_tick = 1;
+    if (!SafeRead<uint8_t>(base + sc::sdk::off::kIdlerExiting, &exiting)) return false;
+    if (!SafeRead<uint8_t>(base + sc::sdk::off::kIdlerInMidTick, &mid_tick)) return false;
     return exiting == 0 && mid_tick == 0;
 }
 
@@ -378,6 +460,9 @@ struct LiveStatus {
     int32_t viewed_system = -1;
     int32_t sub_tick = 0;
     int32_t num_players = 0;
+    int32_t tick = 0;
+    std::string game_date;
+    int32_t open_event_count = 0;
 };
 
 static LiveStatus ReadLiveStatus() {
@@ -386,16 +471,27 @@ static LiveStatus ReadLiveStatus() {
     void* gs = GetGameState();
     if (idler) {
         auto b = reinterpret_cast<uintptr_t>(idler);
-        st.in_game = (*reinterpret_cast<uint8_t*>(b + sc::sdk::off::kIdlerExiting) == 0);
-        st.paused = (*reinterpret_cast<uint8_t*>(b + sc::sdk::off::kIdlerGamePaused) != 0);
-        st.speed = *reinterpret_cast<int32_t*>(b + sc::sdk::off::kIdlerGameSpeed);
-        st.viewed_system = *reinterpret_cast<int32_t*>(b + sc::sdk::off::kIdlerViewedSystem);
+        uint8_t exiting = 1;
+        uint8_t paused = 1;
+        if (SafeRead<uint8_t>(b + sc::sdk::off::kIdlerExiting, &exiting)) {
+            st.in_game = (exiting == 0);
+        }
+        if (SafeRead<uint8_t>(b + sc::sdk::off::kIdlerGamePaused, &paused)) {
+            st.paused = (paused != 0);
+        }
+        (void)SafeRead<int32_t>(b + sc::sdk::off::kIdlerGameSpeed, &st.speed);
+        (void)SafeRead<int32_t>(b + sc::sdk::off::kIdlerViewedSystem, &st.viewed_system);
     }
     if (gs) {
         auto b = reinterpret_cast<uintptr_t>(gs);
-        st.sub_tick = *reinterpret_cast<int32_t*>(b + sc::sdk::off::kGameStateSubTick);
-        st.num_players = *reinterpret_cast<int32_t*>(b + sc::sdk::off::kGameStateNumPlayers);
+        (void)SafeRead<int32_t>(b + sc::sdk::off::kGameStateSubTick, &st.sub_tick);
+        (void)SafeRead<int32_t>(b + sc::sdk::off::kGameStateNumPlayers, &st.num_players);
+        if (SafeRead<int32_t>(b + sc::sdk::off::kGameStateDate, &st.tick)) {
+            st.game_date = DecodeGameDate(st.tick);
+        }
     }
+    // Live event-window array offset in CInGameIdler is not yet statically verified.
+    st.open_event_count = 0;
     return st;
 }
 
@@ -481,19 +577,25 @@ static ConsoleCallResult ExecConsoleOnMainThread(const std::string& command_line
 
 static void* FindInLinearDatabase(uintptr_t db_global_rva, const std::string& key) {
     if (key.empty() || !g_bridge.exe_base) return nullptr;
-    auto** db_slot = reinterpret_cast<void**>(g_bridge.exe_base + db_global_rva);
-    if (!db_slot || !*db_slot) return nullptr;
-    uintptr_t db = reinterpret_cast<uintptr_t>(*db_slot);
-    int32_t count = *reinterpret_cast<int32_t*>(db + 0x4c);
-    void** items = *reinterpret_cast<void***>(db + 0x40);
-    if (!items || count <= 0 || count > 100000) return nullptr;
+    uintptr_t db = 0;
+    if (!SafeRead<uintptr_t>(g_bridge.exe_base + db_global_rva, &db) || db < 0x10000ULL) {
+        return nullptr;
+    }
+    int32_t count = 0;
+    uintptr_t items_addr = 0;
+    if (!SafeRead<int32_t>(db + 0x4c, &count)) return nullptr;
+    if (!SafeRead<uintptr_t>(db + 0x40, &items_addr)) return nullptr;
+    if (items_addr < 0x10000ULL || count <= 0 || count > 100000) return nullptr;
     for (int32_t i = 0; i < count; ++i) {
-        void* obj = items[i];
-        if (!obj) continue;
+        uintptr_t obj = 0;
+        if (!SafeRead<uintptr_t>(items_addr + static_cast<uintptr_t>(i) * sizeof(uintptr_t), &obj)) {
+            continue;
+        }
+        if (obj < 0x10000ULL) continue;
         // Key PdxString (std::string at +0x10 inside PdxString) sits at obj + 0x10
-        std::string cur = ReadLibcppString(reinterpret_cast<const uint8_t*>(obj) + 0x10);
+        std::string cur = SafeReadLibcppString(obj + 0x10);
         if (cur == key) {
-            return obj;
+            return reinterpret_cast<void*>(obj);
         }
     }
     return nullptr;
@@ -502,23 +604,202 @@ static void* FindInLinearDatabase(uintptr_t db_global_rva, const std::string& ke
 static void* FindPolicyOption(void* policy_ptr, int64_t option_index, const std::string& option_key) {
     if (!policy_ptr) return nullptr;
     uintptr_t p = reinterpret_cast<uintptr_t>(policy_ptr);
-    int32_t opt_count = *reinterpret_cast<int32_t*>(p + 0x2c4);
-    void** opts = *reinterpret_cast<void***>(p + 0x2b8);
-    if (!opts || opt_count <= 0 || opt_count > 1024) return nullptr;
+    int32_t opt_count = 0;
+    uintptr_t opts_addr = 0;
+    if (!SafeRead<int32_t>(p + 0x2c4, &opt_count)) return nullptr;
+    if (!SafeRead<uintptr_t>(p + 0x2b8, &opts_addr)) return nullptr;
+    if (opts_addr < 0x10000ULL || opt_count <= 0 || opt_count > 1024) return nullptr;
     if (!option_key.empty()) {
         for (int32_t j = 0; j < opt_count; ++j) {
-            void* opt = opts[j];
-            if (!opt) continue;
-            std::string cur = ReadLibcppString(reinterpret_cast<const uint8_t*>(opt) + 0x10);
-            if (cur == option_key) {
-                return opt;
+            uintptr_t opt = 0;
+            if (!SafeRead<uintptr_t>(opts_addr + static_cast<uintptr_t>(j) * sizeof(uintptr_t), &opt)) {
+                continue;
+            }
+            if (opt < 0x10000ULL) continue;
+            if (SafeReadLibcppString(opt + 0x10) == option_key) {
+                return reinterpret_cast<void*>(opt);
             }
         }
     }
     if (option_index >= 0 && option_index < opt_count) {
-        return opts[option_index];
+        uintptr_t opt = 0;
+        if (SafeRead<uintptr_t>(opts_addr + static_cast<uintptr_t>(option_index) * sizeof(uintptr_t), &opt)) {
+            return reinterpret_cast<void*>(opt);
+        }
     }
     return nullptr;
+}
+
+// Allocate & zero-init a command via OperatorNew, install its verified vtable,
+// and initialize the base CCommand header (+0x10 = -1) without invoking Clone().
+static void* AllocateDefaultCommand(const sc::sdk::CommandSpec* spec, std::string* err_out) {
+    if (!spec || spec->alloc_size < 0x20 || spec->alloc_size > 4096) {
+        if (err_out) *err_out = "invalid command alloc_size";
+        return nullptr;
+    }
+    uintptr_t base = g_bridge.exe_base;
+    auto fn_new = reinterpret_cast<FnOperatorNew>(base + sc::sdk::fn::OperatorNew);
+    void* cmd = fn_new(spec->alloc_size);
+    if (!cmd) {
+        if (err_out) *err_out = "OperatorNew returned null";
+        return nullptr;
+    }
+    std::memset(cmd, 0, spec->alloc_size);
+    uintptr_t vt_addr = base + spec->vtable_rva;
+    *reinterpret_cast<uintptr_t*>(cmd) = vt_addr;
+    *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(cmd) + 0x10) = -1;
+
+    uintptr_t* vt = *reinterpret_cast<uintptr_t**>(cmd);
+    auto fn_get_type = reinterpret_cast<FnCmdGetType>(vt[11]);
+    uint32_t actual_token = fn_get_type(cmd);
+    if (actual_token != spec->token) {
+        auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
+        fn_dtor(cmd);
+        if (err_out) *err_out = "command token mismatch";
+        return nullptr;
+    }
+    return cmd;
+}
+
+static bool ApplyCommandFields(
+    void* cmd,
+    const sc::sdk::CommandSpec* spec,
+    const std::string& fields_obj,
+    std::string* err_out
+) {
+    uintptr_t base = g_bridge.exe_base;
+    auto fn_str_init = reinterpret_cast<FnPdxStringInit>(base + sc::sdk::fn::PdxStringInitFromCStr);
+    auto fn_str_free = reinterpret_cast<FnPdxStringFree>(base + sc::sdk::fn::PdxStringFreeHeap);
+
+    // Typed key-prefix scanner: only matches actual JSON keys ("<prefix><hex>": ...)
+    auto apply_prefixed = [&](const char* prefix, size_t width, auto&& writer) {
+        size_t plen = std::strlen(prefix);
+        size_t search_pos = 0;
+        while ((search_pos = fields_obj.find(prefix, search_pos)) != std::string::npos) {
+            if (search_pos == 0 || fields_obj[search_pos - 1] != '"') {
+                search_pos += plen;
+                continue;
+            }
+            size_t end_q = fields_obj.find('"', search_pos);
+            if (end_q == std::string::npos) break;
+            // Confirm this is a key (followed by optional ws + ':')
+            size_t after = end_q + 1;
+            SkipWs(fields_obj, after);
+            if (after >= fields_obj.size() || fields_obj[after] != ':') {
+                search_pos = end_q + 1;
+                continue;
+            }
+            std::string full_key = fields_obj.substr(search_pos, end_q - search_pos);
+            char* endptr = nullptr;
+            unsigned long off = strtoul(full_key.c_str() + plen, &endptr, 16);
+            if (endptr && *endptr == '\0' && off >= 0x18 && off + width <= spec->alloc_size) {
+                writer(full_key, static_cast<uintptr_t>(off));
+            }
+            search_pos = end_q + 1;
+        }
+    };
+
+    apply_prefixed("u32_0x", 4, [&](const std::string& k, uintptr_t off) {
+        uint32_t val = static_cast<uint32_t>(JsonGetInt(fields_obj, k, 0));
+        *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(cmd) + off) = val;
+    });
+    apply_prefixed("i32_0x", 4, [&](const std::string& k, uintptr_t off) {
+        int32_t val = static_cast<int32_t>(JsonGetInt(fields_obj, k, 0));
+        *reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(cmd) + off) = val;
+    });
+    apply_prefixed("bool_0x", 1, [&](const std::string& k, uintptr_t off) {
+        uint8_t val = JsonGetBool(fields_obj, k, false) ? 1 : 0;
+        *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(cmd) + off) = val;
+    });
+    apply_prefixed("str_0x", 0x28, [&](const std::string& k, uintptr_t off) {
+        std::string val = JsonGetString(fields_obj, k, "");
+        uint8_t* dst = reinterpret_cast<uint8_t*>(cmd) + off;
+        FreePdxStringHeapIfLong(dst, fn_str_free);
+        std::memset(dst, 0, 0x28);
+        fn_str_init(dst, val.c_str());
+    });
+
+    struct DbFieldSpec {
+        const char* json_key;
+        uintptr_t db_rva;
+        uintptr_t offset;
+    };
+    const DbFieldSpec db_fields[] = {
+        { "tech_0x20", sc::sdk::glob::kTechnologyDBPtr, 0x20 },
+        { "colony_type_0x28", sc::sdk::glob::kColonyTypeDBPtr, 0x28 },
+        { "tradition_0x20", sc::sdk::glob::kTraditionDBPtr, 0x20 },
+        { "asc_perk_0x20", sc::sdk::glob::kAscPerkDBPtr, 0x20 },
+        { "decision_0x20", sc::sdk::glob::kDecisionDBPtr, 0x20 },
+        { "building_0x20", sc::sdk::glob::kBuildingTypeDBPtr, 0x20 },
+        { "district_0x20", sc::sdk::glob::kDistrictTypeDBPtr, 0x20 },
+        { "zone_0x20", sc::sdk::glob::kZoneTypeDBPtr, 0x20 },
+        { "resolution_0x20", sc::sdk::glob::kResolutionTypeDBPtr, 0x20 },
+        { "resource_0x20", sc::sdk::glob::kStrategicResourceDBPtr, 0x20 },
+        { "relic_0x20", sc::sdk::glob::kRelicsDBPtr, 0x20 },
+        { "diplo_action_0x20", sc::sdk::glob::kDiploActionTypeDBPtr, 0x20 },
+        { "wargoal_0x20", sc::sdk::glob::kWarGoalTypeDBPtr, 0x20 },
+        { "starbase_module_0x20", sc::sdk::glob::kStarbaseModuleDBPtr, 0x20 },
+        { "starbase_building_0x20", sc::sdk::glob::kStarbaseBuildingDBPtr, 0x20 },
+    };
+    for (const auto& df : db_fields) {
+        std::string key = JsonGetString(fields_obj, df.json_key, "");
+        if (!key.empty()) {
+            if (df.offset + sizeof(void*) > spec->alloc_size) {
+                if (err_out) *err_out = std::string("offset out of range for ") + df.json_key;
+                return false;
+            }
+            void* ptr = FindInLinearDatabase(df.db_rva, key);
+            if (!ptr) {
+                if (err_out) *err_out = std::string("database lookup failed for ") + df.json_key + "=" + key;
+                return false;
+            }
+            *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + df.offset) = ptr;
+        }
+    }
+
+    std::string policy_key = JsonGetString(fields_obj, "policy_0x20", "");
+    if (!policy_key.empty()) {
+        if (0x30 > spec->alloc_size) {
+            if (err_out) *err_out = "offset out of range for policy_0x20";
+            return false;
+        }
+        void* pol_ptr = FindInLinearDatabase(sc::sdk::glob::kPolicyDBPtr, policy_key);
+        if (!pol_ptr) {
+            if (err_out) *err_out = "database lookup failed for policy_0x20=" + policy_key;
+            return false;
+        }
+        std::string opt_key = JsonGetString(fields_obj, "policy_option_0x28", "");
+        int64_t opt_idx = JsonGetInt(fields_obj, "option_index", -1);
+        void* opt_ptr = FindPolicyOption(pol_ptr, opt_idx, opt_key);
+        if (!opt_ptr) {
+            if (err_out) *err_out = "database lookup failed for policy_option_0x28=" + opt_key;
+            return false;
+        }
+        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x20) = pol_ptr;
+        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x28) = opt_ptr;
+    }
+    return true;
+}
+
+static bool ValidateCommandOnMainThread(void* cmd, std::string* reason_out) {
+    uintptr_t base = g_bridge.exe_base;
+    auto fn_str_init = reinterpret_cast<FnPdxStringInit>(base + sc::sdk::fn::PdxStringInitFromCStr);
+    auto fn_str_free = reinterpret_cast<FnPdxStringFree>(base + sc::sdk::fn::PdxStringFreeHeap);
+    uintptr_t* vt = *reinterpret_cast<uintptr_t**>(cmd);
+    auto fn_is_valid = reinterpret_cast<FnCmdIsValid>(vt[9]);
+    PdxString40 reason{};
+    fn_str_init(&reason, "");
+    bool valid = fn_is_valid(cmd, &reason);
+    std::string raw_reason = ReadLibcppString(reason.data);
+    FreePdxStringHeapIfLong(reason.data, fn_str_free);
+    if (reason_out) {
+        std::string clean = CleanClausewitzText(raw_reason);
+        if (!valid && clean.empty()) {
+            clean = "IsValid returned false (check costs, cooldowns, or prerequisites)";
+        }
+        *reason_out = clean;
+    }
+    return valid;
 }
 
 static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, const std::string& params_json) {
@@ -533,153 +814,221 @@ static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, co
     if (!spec) {
         return "{\"accepted\":false,\"reason\":\"unknown command class\"}";
     }
-    if (!spec->factory_rva) {
-        return "{\"accepted\":false,\"reason\":\"command has no zero-arg factory in this build\"}";
-    }
 
-    uintptr_t base = g_bridge.exe_base;
-    auto factory = reinterpret_cast<FnFactory>(base + spec->factory_rva);
-    void* cmd = factory();
+    std::string alloc_err;
+    void* cmd = AllocateDefaultCommand(spec, &alloc_err);
     if (!cmd) {
-        return "{\"accepted\":false,\"reason\":\"factory returned null\"}";
+        return "{\"accepted\":false,\"reason\":\"" + JsonEscape(alloc_err) + "\"}";
     }
-
-    // Verify vtable token matches expected command
     uintptr_t* vt = *reinterpret_cast<uintptr_t**>(cmd);
-    auto fn_get_type = reinterpret_cast<FnCmdGetType>(vt[11]);
-    uint32_t actual_token = fn_get_type(cmd);
-    if (actual_token != spec->token) {
-        auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
-        fn_dtor(cmd);
-        return "{\"accepted\":false,\"reason\":\"command token mismatch\"}";
-    }
-
-    // Write verified payload fields from params.fields (supports u32 / i32 / string)
-    std::string fields_obj = JsonGetObject(params_json, "fields");
-    auto fn_str_init = reinterpret_cast<FnPdxStringInit>(base + sc::sdk::fn::PdxStringInitFromCStr);
-    auto fn_str_free = reinterpret_cast<FnPdxStringFree>(base + sc::sdk::fn::PdxStringFreeHeap);
-
-    // Apply numeric & string fields explicitly declared in params ("u32_<off>", "s_<off>")
-    // or convenient named aliases for core commands.
-    for (const auto& prefix : {"u32_0x", "str_0x"}) {
-        size_t search_pos = 0;
-        while ((search_pos = fields_obj.find(prefix, search_pos)) != std::string::npos) {
-            size_t end_q = fields_obj.find('"', search_pos);
-            if (end_q == std::string::npos) break;
-            std::string full_key = fields_obj.substr(search_pos, end_q - search_pos);
-            unsigned long off = strtoul(full_key.c_str() + 4, nullptr, 16);
-            if (off >= 0x18 && off + 4 <= spec->alloc_size) {
-                if (std::strncmp(prefix, "u32_0x", 6) == 0) {
-                    uint32_t val = static_cast<uint32_t>(JsonGetInt(fields_obj, full_key, 0));
-                    *reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(cmd) + off) = val;
-                } else if (off + 0x28 <= spec->alloc_size) {
-                    std::string val = JsonGetString(fields_obj, full_key, "");
-                    uint8_t* dst = reinterpret_cast<uint8_t*>(cmd) + off;
-                    if (static_cast<int8_t>(dst[23]) < 0) {
-                        void* hp = *reinterpret_cast<void**>(dst);
-                        size_t cap = *reinterpret_cast<uint64_t*>(dst + 16) & 0x7FFFFFFFFFFFFFFFULL;
-                        if (hp) fn_str_free(dst + 0x18, hp, cap);
-                    }
-                    std::memset(dst, 0, 0x28);
-                    fn_str_init(dst, val.c_str());
-                }
-            }
-            search_pos = end_q + 1;
-        }
-    }
-
-    // Resolve verified CDatabase pointers for policy/tech/colony_type/tradition/ascension_perk.
     auto reject_and_free = [&](const std::string& reason) {
         auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
         fn_dtor(cmd);
         return "{\"accepted\":false,\"reason\":\"" + JsonEscape(reason) + "\"}";
     };
 
-    struct DbFieldSpec {
-        const char* json_key;
-        uintptr_t db_rva;
-        uintptr_t offset;
-    };
-    const DbFieldSpec db_fields[] = {
-        { "tech_0x20", sc::sdk::glob::kTechnologyDBPtr, 0x20 },
-        { "colony_type_0x28", sc::sdk::glob::kColonyTypeDBPtr, 0x28 },
-        { "tradition_0x20", sc::sdk::glob::kTraditionDBPtr, 0x20 },
-        { "asc_perk_0x20", sc::sdk::glob::kAscPerkDBPtr, 0x20 },
-        { "decision_0x20", sc::sdk::glob::kDecisionDBPtr, 0x20 },
-    };
-    for (const auto& df : db_fields) {
-        std::string key = JsonGetString(fields_obj, df.json_key, "");
-        if (!key.empty()) {
-            if (df.offset + sizeof(void*) > spec->alloc_size) {
-                return reject_and_free(std::string("offset out of range for ") + df.json_key);
-            }
-            void* ptr = FindInLinearDatabase(df.db_rva, key);
-            if (!ptr) {
-                return reject_and_free(std::string("database lookup failed for ") + df.json_key + "=" + key);
-            }
-            *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + df.offset) = ptr;
-        }
-    }
-
-    std::string policy_key = JsonGetString(fields_obj, "policy_0x20", "");
-    if (!policy_key.empty()) {
-        if (0x30 > spec->alloc_size) {
-            return reject_and_free("offset out of range for policy_0x20");
-        }
-        void* pol_ptr = FindInLinearDatabase(sc::sdk::glob::kPolicyDBPtr, policy_key);
-        if (!pol_ptr) {
-            return reject_and_free("database lookup failed for policy_0x20=" + policy_key);
-        }
-        std::string opt_key = JsonGetString(fields_obj, "policy_option_0x28", "");
-        int64_t opt_idx = JsonGetInt(fields_obj, "option_index", -1);
-        void* opt_ptr = FindPolicyOption(pol_ptr, opt_idx, opt_key);
-        if (!opt_ptr) {
-            return reject_and_free("database lookup failed for policy_option_0x28=" + opt_key);
-        }
-        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x20) = pol_ptr;
-        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x28) = opt_ptr;
+    std::string fields_obj = JsonGetObject(params_json, "fields");
+    std::string field_err;
+    if (!ApplyCommandFields(cmd, spec, fields_obj, &field_err)) {
+        return reject_and_free(field_err);
     }
 
     bool force = JsonGetBool(params_json, "force", false);
     if (!force) {
-        auto fn_is_valid = reinterpret_cast<FnCmdIsValid>(vt[9]);
-        PdxString40 reason{};
-        fn_str_init(&reason, "");
-        bool valid = fn_is_valid(cmd, &reason);
-        std::string raw_reason = ReadLibcppString(reason.data);
-        if (static_cast<int8_t>(reason.data[23]) < 0) {
-            void* hp = *reinterpret_cast<void**>(reason.data);
-            size_t cap = *reinterpret_cast<uint64_t*>(reason.data + 16) & 0x7FFFFFFFFFFFFFFFULL;
-            if (hp) fn_str_free(reason.data + 0x18, hp, cap);
-        }
-        if (!valid) {
-            auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
-            fn_dtor(cmd);
-            // Strip Clausewitz §X formatting codes for clean UI/LLM text
-            std::string clean;
-            for (size_t i = 0; i < raw_reason.size(); ++i) {
-                if (raw_reason[i] == '\xC2' && i + 2 < raw_reason.size() && static_cast<unsigned char>(raw_reason[i + 1]) == 0xA7) {
-                    i += 2;
-                    continue;
-                }
-                if (raw_reason[i] == '\x11' && i + 1 < raw_reason.size()) {
-                    i += 1;
-                    continue;
-                }
-                clean.push_back(raw_reason[i]);
-            }
-            if (clean.empty()) {
-                clean = "IsValid returned false (check costs, cooldowns, or prerequisites)";
-            }
-            return "{\"accepted\":false,\"reason\":\"" + JsonEscape(clean) + "\"}";
+        std::string reason;
+        if (!ValidateCommandOnMainThread(cmd, &reason)) {
+            return reject_and_free(reason);
         }
     }
 
-    auto fn_post = reinterpret_cast<FnPostCommand>(base + sc::sdk::fn::PostCommand);
+    auto fn_post = reinterpret_cast<FnPostCommand>(g_bridge.exe_base + sc::sdk::fn::PostCommand);
     fn_post(cmd, force);
     std::ostringstream oss;
-    oss << "{\"accepted\":true,\"command\":\"" << JsonEscape(cmd_name) << "\",\"token\":" << actual_token << "}";
+    oss << "{\"accepted\":true,\"command\":\"" << JsonEscape(cmd_name) << "\",\"token\":" << spec->token << "}";
     return oss.str();
+}
+
+static std::string DryRunCommandOnMainThread(const std::string& cmd_name, const std::string& params_json) {
+    LiveStatus ls = ReadLiveStatus();
+    if (!ls.in_game) {
+        return "{\"valid\":false,\"reason\":\"not in game\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+    }
+    if (ls.num_players > 1) {
+        return "{\"valid\":false,\"reason\":\"multiplayer session refused\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+    }
+    const auto* spec = FindCommandSpec(cmd_name);
+    if (!spec) {
+        return "{\"valid\":false,\"reason\":\"unknown command class\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+    }
+    std::string alloc_err;
+    void* cmd = AllocateDefaultCommand(spec, &alloc_err);
+    if (!cmd) {
+        return "{\"valid\":false,\"reason\":\"" + JsonEscape(alloc_err) + "\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+    }
+    uintptr_t* vt = *reinterpret_cast<uintptr_t**>(cmd);
+    auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
+
+    std::string fields_obj = JsonGetObject(params_json, "fields");
+    std::string field_err;
+    if (!ApplyCommandFields(cmd, spec, fields_obj, &field_err)) {
+        fn_dtor(cmd);
+        return "{\"valid\":false,\"reason\":\"" + JsonEscape(field_err) + "\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+    }
+    std::string reason;
+    bool valid = ValidateCommandOnMainThread(cmd, &reason);
+    fn_dtor(cmd);
+    return "{\"valid\":" + std::string(valid ? "true" : "false")
+        + ",\"reason\":\"" + JsonEscape(reason)
+        + "\",\"command\":\"" + JsonEscape(cmd_name) + "\"}";
+}
+
+static std::string QueueBuildableOnMainThread(const std::string& params_json) {
+    std::string kind = JsonGetString(params_json, "kind", "");
+    std::string key = JsonGetString(params_json, "key", "");
+    uint32_t country_id = static_cast<uint32_t>(JsonGetInt(params_json, "country_id", 0));
+    uint32_t planet_id = static_cast<uint32_t>(JsonGetInt(params_json, "planet_id", 0));
+    uint32_t colony_id = static_cast<uint32_t>(JsonGetInt(params_json, "colony_id", planet_id));
+    uint32_t queue_id = static_cast<uint32_t>(JsonGetInt(params_json, "queue_id", 0));
+    uint32_t zone_id = static_cast<uint32_t>(JsonGetInt(params_json, "zone_id", 0));
+    bool dry_run = JsonGetBool(params_json, "dry_run", false);
+
+    auto reply = [&](bool accepted, bool valid, const std::string& reason) {
+        return "{\"accepted\":" + std::string(accepted ? "true" : "false")
+            + ",\"valid\":" + std::string(valid ? "true" : "false")
+            + ",\"reason\":\"" + JsonEscape(reason)
+            + "\",\"kind\":\"" + JsonEscape(kind)
+            + "\",\"key\":\"" + JsonEscape(key) + "\"}";
+    };
+
+    LiveStatus ls = ReadLiveStatus();
+    if (!ls.in_game) return reply(false, false, "not in game");
+    if (ls.num_players > 1) return reply(false, false, "multiplayer session refused");
+
+    // Gate kinds requiring unverified embedded/reference object copy-constructors cleanly.
+    if (kind == "ship") {
+        return reply(false, false, "ship buildable requires live CShipDesignImplementation copy (1376B); gated off for safety");
+    }
+    if (kind == "blocker") {
+        return reply(false, false, "blocker buildable requires live CDeposit reference-object resolver; gated off for safety");
+    }
+
+    uintptr_t db_rva = 0;
+    uintptr_t buildable_vt_rva = 0;
+    size_t buildable_size = 0;
+    bool is_planet_buildable = false;
+    bool is_starbase_buildable = false;
+
+    if (kind == "building") {
+        db_rva = sc::sdk::glob::kBuildingTypeDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableBuilding;
+        buildable_size = 0x20;
+        is_planet_buildable = true;
+    } else if (kind == "district") {
+        db_rva = sc::sdk::glob::kDistrictTypeDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableDistrict;
+        buildable_size = 0x18;
+        is_planet_buildable = true;
+    } else if (kind == "zone") {
+        db_rva = sc::sdk::glob::kZoneTypeDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableZone;
+        buildable_size = 0x20;
+        is_planet_buildable = true;
+    } else if (kind == "starbase_module") {
+        db_rva = sc::sdk::glob::kStarbaseModuleDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableStarbaseModule;
+        buildable_size = 0x20;
+        is_starbase_buildable = true;
+    } else if (kind == "starbase_building") {
+        db_rva = sc::sdk::glob::kStarbaseBuildingDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableStarbaseBuilding;
+        buildable_size = 0x20;
+        is_starbase_buildable = true;
+    } else if (kind == "starbase_upgrade") {
+        db_rva = sc::sdk::glob::kStarbaseLevelTypeDBPtr;
+        buildable_vt_rva = sc::sdk::vt::CBuildableStarbaseUpgrade;
+        buildable_size = 0x18;
+        is_starbase_buildable = true;
+    } else {
+        return reply(false, false, "unsupported buildable kind: " + kind);
+    }
+
+    if (key.empty()) return reply(false, false, "missing params.key");
+    void* db_obj = FindInLinearDatabase(db_rva, key);
+    if (!db_obj) return reply(false, false, "database lookup failed for " + kind + "=" + key);
+
+    const auto* cmd_spec = FindCommandSpec("CAddBuildableToQueueCommand");
+    if (!cmd_spec) return reply(false, false, "CAddBuildableToQueueCommand missing from SDK");
+
+    uintptr_t base = g_bridge.exe_base;
+    auto fn_new = reinterpret_cast<FnOperatorNew>(base + sc::sdk::fn::OperatorNew);
+    void* bld = fn_new(buildable_size);
+    if (!bld) return reply(false, false, "OperatorNew failed for buildable");
+    std::memset(bld, 0, buildable_size);
+
+    uintptr_t bld_addr = reinterpret_cast<uintptr_t>(bld);
+    uintptr_t bld_vt_addr = base + buildable_vt_rva;
+    *reinterpret_cast<uintptr_t*>(bld_addr) = bld_vt_addr;
+    *reinterpret_cast<void**>(bld_addr + 0x08) = db_obj;
+
+    // Verify vtable slots 3 & 4 before touching command queue
+    uintptr_t slot3 = 0, slot4 = 0;
+    if (!SafeRead<uintptr_t>(bld_vt_addr + 3 * sizeof(uintptr_t), &slot3) ||
+        !SafeRead<uintptr_t>(bld_vt_addr + 4 * sizeof(uintptr_t), &slot4)) {
+        delete[] reinterpret_cast<uint8_t*>(bld);
+        return reply(false, false, "failed reading buildable vtable slots 3/4");
+    }
+    if (is_planet_buildable) {
+        if (slot3 != base + sc::sdk::fn::BuildableBaseSlot3 ||
+            slot4 != base + sc::sdk::fn::BuildableBaseSlot4) {
+            return reply(false, false, "planet buildable vtable slot 3/4 mismatch");
+        }
+    } else if (is_starbase_buildable) {
+        if (slot4 != base + sc::sdk::fn::BuildableBaseSlot4) {
+            return reply(false, false, "starbase buildable vtable slot 4 mismatch");
+        }
+    }
+
+    // Populate verified buildable target fields from factory (0x00e9bdf0..0x00e9c118)
+    if (kind == "building") {
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x10) = colony_id;
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x14) = zone_id;
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x18) = 0xFFFFFFFFu;
+    } else if (kind == "district") {
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x10) = colony_id;
+    } else if (kind == "zone") {
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x10) = colony_id;
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x14) = zone_id;
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x18) = 0;
+    } else if (kind == "starbase_module" || kind == "starbase_building") {
+        uint64_t packed = static_cast<uint64_t>(queue_id) | (static_cast<uint64_t>(zone_id) << 32);
+        *reinterpret_cast<uint64_t*>(bld_addr + 0x10) = packed;
+    } else if (kind == "starbase_upgrade") {
+        *reinterpret_cast<uint32_t*>(bld_addr + 0x10) = queue_id;
+    }
+
+    std::string alloc_err;
+    void* cmd = AllocateDefaultCommand(cmd_spec, &alloc_err);
+    if (!cmd) {
+        uintptr_t* bvt = *reinterpret_cast<uintptr_t**>(bld);
+        reinterpret_cast<FnCmdDtorDel>(bvt[1])(bld);
+        return reply(false, false, alloc_err);
+    }
+    uintptr_t cmd_addr = reinterpret_cast<uintptr_t>(cmd);
+    *reinterpret_cast<void**>(cmd_addr + 0x20) = bld;
+    *reinterpret_cast<uint32_t*>(cmd_addr + 0x28) = country_id;
+    *reinterpret_cast<uint32_t*>(cmd_addr + 0x2c) = queue_id;
+
+    std::string reason;
+    bool valid = ValidateCommandOnMainThread(cmd, &reason);
+    if (!valid || dry_run) {
+        uintptr_t* vt = *reinterpret_cast<uintptr_t**>(cmd);
+        reinterpret_cast<FnCmdDtorDel>(vt[1])(cmd);
+        return reply(false, valid, reason);
+    }
+
+    auto fn_post = reinterpret_cast<FnPostCommand>(base + sc::sdk::fn::PostCommand);
+    fn_post(cmd, false);
+    return reply(true, true, reason);
 }
 
 // ---------------------------------------------------------------------------
@@ -801,8 +1150,48 @@ static std::string HandleRpcRequest(const std::string& line) {
             << ",\"viewed_system\":" << st.viewed_system
             << ",\"sub_tick\":" << st.sub_tick
             << ",\"num_players\":" << st.num_players
+            << ",\"game_date\":\"" << JsonEscape(st.game_date) << "\""
+            << ",\"tick\":" << st.tick
+            << ",\"open_event_count\":" << st.open_event_count
             << "}";
         return ok(oss.str());
+    }
+
+    if (method == "get_active_events") {
+        return ok("{\"supported\":false,\"events\":[],\"diagnostic\":\"CInGameIdler open event-window array offset is not yet statically verified on Stellaris v4.6.2 (9281) arm64; live window enumeration gated off for safety. Resolved refs: CEventWindowOption::PostEventOptionSelection=0x0160ec80, CSelectEventOptionCommand ctor=0x0050f130, copy=0x0050f248, CEventWindow vtable=0x033d3cc0.\"}");
+    }
+
+    if (method == "select_event_option") {
+        int64_t window_id = JsonGetInt(params, "window_id", 0);
+        int64_t option_index = JsonGetInt(params, "option_index", -1);
+        std::ostringstream oss;
+        oss << "{\"accepted\":false"
+            << ",\"window_id\":" << window_id
+            << ",\"option_index\":" << option_index
+            << ",\"reason\":\"live event window enumeration is gated off (supported=false) on v4.6.2 arm64; refusing to dereference unverified window_id\"}";
+        return ok(oss.str());
+    }
+
+    if (method == "dry_run_command") {
+        std::string cmd_name = JsonGetString(params, "command_class", "");
+        if (cmd_name.empty()) return err("missing params.command_class");
+        std::string payload_res;
+        bool ran = RunOnMainThreadSync([&]() {
+            payload_res = DryRunCommandOnMainThread(cmd_name, params);
+        });
+        if (!ran) return err("timed out waiting for main thread");
+        return ok(payload_res);
+    }
+
+    if (method == "queue_buildable") {
+        std::string kind = JsonGetString(params, "kind", "");
+        if (kind.empty()) return err("missing params.kind");
+        std::string payload_res;
+        bool ran = RunOnMainThreadSync([&]() {
+            payload_res = QueueBuildableOnMainThread(params);
+        });
+        if (!ran) return err("timed out waiting for main thread");
+        return ok(payload_res);
     }
 
     if (method == "exec_console") {

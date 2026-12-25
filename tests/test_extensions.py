@@ -848,6 +848,7 @@ class NativeLlmPresetsAndTestConnectionTest(unittest.TestCase):
             "tab-map",
             "tab-economy",
             "tab-governance",
+            "tab-military",
             "tab-events",
             "tab-ai",
             "tab-playbooks",
@@ -1170,6 +1171,307 @@ class Turn4FeaturesTest(unittest.TestCase):
             srv.close()
             if os.path.exists(sock_path):
                 os.unlink(sock_path)
+
+
+class P0P2RoadmapTest(unittest.TestCase):
+    def test_attention_snapshot_note_and_run_until(self) -> None:
+        from stellaris_council.attention import (
+            build_attention_snapshot,
+            format_attention_note,
+            run_until,
+        )
+
+        class FakeBridge:
+            def __init__(self) -> None:
+                self.calls = 0
+                self.paused = True
+                self.date = "2214.04.03"
+                self.events: list[dict] = []
+                parent = self
+
+                class _FakeClient:
+                    def exists(self) -> bool:
+                        return True
+
+                    def call(self, method: str, params=None) -> dict:
+                        if method == "get_live_status":
+                            return {"ok": True, "result": parent.get_live_status()}
+                        return {"ok": False}
+
+                self.client = _FakeClient()
+
+            def observe(self) -> GameState:
+                return GameState(
+                    date=self.date,
+                    player_id="0",
+                    paused=self.paused,
+                    speed=2,
+                    empires={
+                        "0": Empire(
+                            id="0",
+                            name="Player",
+                            persona=Persona("P", "tech", "calm"),
+                            incoming_actions=[{"action_type": "action_form_defensive_pact", "actor": "1"}],
+                        )
+                    },
+                )
+
+            def bridge_info(self) -> dict:
+                return {"connected": True, "mode": "active", "paused": self.paused, "speed": 2}
+
+            def get_live_status(self) -> dict:
+                self.calls += 1
+                if self.calls >= 2:
+                    self.date = "2214.04.05"
+                    self.events = [
+                        {
+                            "window_id": 7,
+                            "kind": "event",
+                            "event_key": "mod_unknown.99",
+                            "title": "Mystery Rift",
+                            "options": [{"index": 0, "label": "Open", "enabled": True}],
+                        }
+                    ]
+                return {"in_game": True, "paused": self.paused, "speed": 2, "game_date": self.date, "open_event_count": len(self.events)}
+
+            def get_active_events(self) -> dict:
+                return {"supported": True, "events": self.events, "diagnostic": ""}
+
+            def execute(self, action: Action):
+                from stellaris_council.bridge import ActionResult
+                if action.kind == "set_paused":
+                    self.paused = bool(action.payload.get("paused", True))
+                elif action.kind == "resume":
+                    self.paused = False
+                elif action.kind == "pause":
+                    self.paused = True
+                return ActionResult(True, "ok")
+
+        fb = FakeBridge()
+        kb = LocalGameKnowledge(Path("/tmp/sc_no_kb"))
+        res = run_until(fb, knowledge=kb, days=30, max_seconds=2.0, poll_interval=0.01)
+        self.assertEqual(res["stopped_reason"], "event_popup")
+        self.assertTrue(fb.paused)
+        note = format_attention_note(res["attention"])
+        self.assertIn("[attention", note)
+        self.assertGreaterEqual(res["attention"]["open_event_count"], 1)
+
+        snap = build_attention_snapshot(fb.observe(), fb, knowledge=kb, empire_id="0")
+        self.assertTrue(any("link" in a and "tool" in a["link"] for a in snap["alerts"]))
+
+    def test_journal_deltas_and_intent_sanitization(self) -> None:
+        from stellaris_council.journal import CampaignJournal, sanitize_ai_reply
+
+        j = CampaignJournal(db_path=Path(":memory:"))
+        s1 = GameState(
+            date="2210.01.01",
+            player_id="0",
+            empires={
+                "0": Empire(
+                    id="0",
+                    name="Republic",
+                    persona=Persona("P", "tech", "calm"),
+                    planets={"1": Planet(id="1", name="Earth", owner_id="0")},
+                    researched_techs=["tech_a"],
+                    traditions=["tr_1"],
+                    ascension_perks=[],
+                    relics=[],
+                    monthly_balance={"energy": 10.0},
+                    leaders=[{"id": "10", "name": "Ruler A", "class": "official", "level": 2}],
+                )
+            },
+            wars=[],
+            trade_deals={},
+        )
+        self.assertEqual(j.record_snapshot(s1, "0"), [])
+
+        s2 = GameState(
+            date="2210.06.01",
+            player_id="0",
+            empires={
+                "0": Empire(
+                    id="0",
+                    name="Republic",
+                    persona=Persona("P", "tech", "calm"),
+                    planets={
+                        "1": Planet(id="1", name="Earth", owner_id="0"),
+                        "2": Planet(id="2", name="Mars", owner_id="0"),
+                    },
+                    researched_techs=["tech_a", "tech_b"],
+                    traditions=["tr_1", "tr_2"],
+                    ascension_perks=["ap_1"],
+                    relics=["r_1"],
+                    monthly_balance={"energy": -5.0},
+                    leaders=[{"id": "11", "name": "Ruler B", "class": "official", "level": 1}],
+                )
+            },
+            wars=[{"id": "w1", "name": "Border War", "attackers": ["0"], "defenders": ["1"]}],
+            trade_deals={"td1": TradeDeal(id="td1", first_country="0", second_country="1")},
+        )
+        deltas = j.record_snapshot(s2, "0")
+        kinds = {d["kind"] for d in deltas}
+        for exp in ("war_started", "tech_completed", "tradition_adopted", "perk_chosen", "deficit_flipped", "colony_gained", "relic_gained", "deal_added", "leader_changed"):
+            self.assertIn(exp, kinds, f"missing delta {exp} in {kinds}")
+
+        j.record_user_intent("0:Republic", "优先科技飞升，避免主动宣战")
+        intents = j.load_user_intents("0:Republic")
+        self.assertEqual(len(intents), 1)
+        sanitized = sanitize_ai_reply("当前能量 1234，舰队战力 5600，建议保持和平发展。")
+        self.assertNotIn("1234", sanitized)
+        self.assertNotIn("5600", sanitized)
+
+    def test_event_risk_tiering_and_governor_script_map(self) -> None:
+        from stellaris_council.governor import resolve_4x_script_id
+        from stellaris_council.knowledge import assess_event_risk
+
+        unk = assess_event_risk({"found": False, "event_id": "mod.999"})
+        self.assertEqual(unk["risk_tier"], "high")
+        self.assertTrue(unk["requires_approval"])
+
+        danger = assess_event_risk({"found": True, "event_id": "crisis.1", "raw_excerpt": "kill_leader = yes"})
+        self.assertEqual(danger["risk_tier"], "high")
+        self.assertTrue(danger["requires_approval"])
+
+        self.assertEqual(resolve_4x_script_id("building", "research_lab"), "building_research_lab_1")
+        self.assertEqual(resolve_4x_script_id("district", "city"), "district_city")
+
+    def test_native_bridge_p0_p2_rpcs_and_idempotency(self) -> None:
+        sock_path = f"/tmp/sc_p0p2_{os.getpid()}.sock"
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+        stop = threading.Event()
+        seen: list[tuple[str, str]] = []
+
+        def loop() -> None:
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                with conn:
+                    raw = conn.recv(8192).decode().strip()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    m = req["method"]
+                    p = req.get("params", {})
+                    if m == "ping":
+                        res = {"pid": 777, "mode": "active", "hooked": True, "supported_commands": 73}
+                    elif m == "get_live_status":
+                        res = {"in_game": True, "paused": True, "speed": 2, "num_players": 1, "game_date": "2214.04.03", "tick": 10, "open_event_count": 1}
+                    elif m == "get_active_events":
+                        res = {"supported": True, "events": [{"window_id": 1, "kind": "event", "event_key": "demo.1", "title": "T", "options": [{"index": 0, "label": "OK", "enabled": True}]}], "diagnostic": ""}
+                    elif m == "select_event_option":
+                        seen.append((m, str(p.get("window_id"))))
+                        res = {"accepted": True, "window_id": p.get("window_id"), "option_index": p.get("option_index"), "reason": ""}
+                    elif m == "dry_run_command":
+                        seen.append((m, p.get("command_class", "")))
+                        res = {"valid": True, "reason": "", "command": p.get("command_class", "")}
+                    elif m == "queue_buildable":
+                        seen.append((m, f"{p.get('kind')}:{p.get('key')}"))
+                        res = {"accepted": True, "valid": True, "reason": "", "kind": p.get("kind"), "key": p.get("key")}
+                    elif m == "post_command":
+                        seen.append((m, p.get("command_class", "")))
+                        res = {"accepted": True, "command": p.get("command_class", ""), "token": 1}
+                    else:
+                        res = {"accepted": True}
+                    conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": res}) + "\n").encode())
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        try:
+            bridge = NativeMacBridge(
+                sock_path=Path(sock_path),
+                save_path=Path("/tmp/sc_no_such_save.sav"),
+                game_dir=Path("/tmp/sc_no_such_game_dir"),
+                player_legal_only=True,
+            )
+            demo = build_demo_state()
+            demo.player_id = "0"
+            demo.empires["0"] = demo.empires.pop("technocracy")
+            demo.empires["0"].stockpiles = {"energy": 5000.0, "minerals": 5000.0}
+            bridge._state = demo
+
+            self.assertEqual(bridge.get_active_events()["events"][0]["event_key"], "demo.1")
+            self.assertTrue(bridge.dry_run_command("CAddEdictCommand", {"u32_0x1c": 0})["valid"])
+            self.assertTrue(bridge.execute(Action(0, "0", "queue_building", planet_id="3", payload={"building": "research_lab", "request_id": "req-dup-1"}, rationale="t", actor="t")).ok)
+            # Duplicate request_id must be deduped without re-posting
+            dup = bridge.execute(Action(0, "0", "queue_building", planet_id="3", payload={"building": "research_lab", "request_id": "req-dup-1"}, rationale="t", actor="t"))
+            self.assertTrue(dup.ok)
+            self.assertEqual(seen.count(("queue_buildable", "building:building_research_lab_1")), 1)
+
+            self.assertTrue(bridge.execute(Action(0, "0", "queue_district", planet_id="3", payload={"district": "city"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "enact_decision", planet_id="3", payload={"decision": "decision_planet_luxuries_boost"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "select_event_option", payload={"window_id": 1, "option_index": 0}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "galcom_support", payload={"resolution_id": 5}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "diplo_respond", payload={"action_id": 7, "accept": True}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "add_claim", payload={"system_id": 9}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "market_buy", payload={"resource": "minerals", "amount": 50}, rationale="t", actor="t")).ok)
+
+            self.assertIn(("queue_buildable", "district:district_city"), seen)
+            self.assertIn(("post_command", "CEnactDecisionCommand"), seen)
+            self.assertIn(("select_event_option", "1"), seen)
+            self.assertIn(("post_command", "CSupportProposedResolutionCommand"), seen)
+            self.assertIn(("post_command", "CDiploActionRespondCommand"), seen)
+            self.assertIn(("post_command", "CAddSystemClaimCommand"), seen)
+            self.assertIn(("post_command", "CMarketBuyResourceCommand"), seen)
+        finally:
+            stop.set()
+            srv.close()
+            if os.path.exists(sock_path):
+                os.unlink(sock_path)
+
+    def test_mcp_v030_resources_prompts_and_web_apis_and_hud(self) -> None:
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_p0p2_mcp_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        demo = build_demo_state()
+        demo.player_id = "technocracy"
+        bridge._state = demo
+        store = StateStore(save_path=Path("/tmp/sc_no_such_save.sav"), game_dir=Path("/tmp/sc_no_such_game_dir"), bridge=bridge)
+
+        ro = McpServer(store)
+        init = ro.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        self.assertEqual(init["result"]["serverInfo"]["version"], "0.3.0")
+        self.assertIn("resources", init["result"]["capabilities"])
+        self.assertIn("prompts", init["result"]["capabilities"])
+        res_list = ro.handle({"jsonrpc": "2.0", "id": 2, "method": "resources/list"})["result"]["resources"]
+        self.assertIn("stellaris://attention", {r["uri"] for r in res_list})
+        res_read = ro.handle({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "stellaris://status"}})
+        self.assertTrue(res_read["result"]["contents"])
+        prompts = ro.handle({"jsonrpc": "2.0", "id": 4, "method": "prompts/list"})["result"]["prompts"]
+        self.assertIn("event-triage", {p["name"] for p in prompts})
+        p_get = ro.handle({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {"name": "strategic-briefing"}})
+        self.assertTrue(p_get["result"]["messages"])
+        self.assertNotIn("queue_buildable", {t["name"] for t in ro.tools})
+
+        app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url="", api_key="", model=""))
+        server = create_server(app, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            for ep in ("/api/attention", "/api/events/active", "/api/deltas", "/api/galactic_community", "/api/diplomacy", "/api/fleets_wars"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsInstance(json.loads(resp.read().decode("utf-8")), dict)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # Verify macOS floating NSPanel HUD source markers
+        mm = (Path(__file__).resolve().parent.parent / "native" / "macos_app" / "StellarisCouncilApp.mm").read_text(encoding="utf-8")
+        self.assertIn("NSPanel", mm)
+        self.assertIn("NSFloatingWindowLevel", mm)
+        self.assertIn("windowMode", mm)
+        self.assertIn("__STELLARIS_NATIVE_HUD__", mm)
 
 
 if __name__ == "__main__":

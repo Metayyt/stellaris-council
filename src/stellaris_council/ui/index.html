@@ -44,10 +44,28 @@
         </select>
       </div>
       <button id="btnSync" class="btn btn-sm" data-i18n="sync_snapshot">同步快照</button>
+      <button id="btnCompactHud" class="btn btn-sm hidden" data-i18n="compact_hud">悬浮精简</button>
       <button id="btnMcpModal" class="btn btn-sm" data-i18n="mcp_setup">MCP 接入</button>
       <button id="btnLlmSettings" class="btn btn-sm" data-i18n="llm_settings">LLM 设置</button>
     </div>
   </header>
+
+  <div id="attentionStrip" class="attention-strip">
+    <div class="attn-left">
+      <button id="attnEventsBtn" class="attn-pill attn-pill-neutral" type="button">
+        <span data-i18n="attn_events">弹窗事件</span>: <strong id="attnEventsCount">0</strong>
+      </button>
+      <div id="attnAlertsList" class="attn-alerts-list">
+        <span class="muted" data-i18n="attn_clear">当前无紧急待办</span>
+      </div>
+    </div>
+    <div class="attn-run-group">
+      <span id="runUntilStatus" class="attn-status muted"></span>
+      <button id="btnRun7d" class="btn btn-xs" type="button" data-i18n="run_7d">+7天</button>
+      <button id="btnRun30d" class="btn btn-xs" type="button" data-i18n="run_30d">+30天</button>
+      <button id="btnRunNextEvent" class="btn btn-xs btn-primary" type="button" data-i18n="run_next_event">下个事件</button>
+    </div>
+  </div>
 
   <div id="processBanner" class="process-banner hidden"></div>
 
@@ -61,6 +79,7 @@
         <button class="tab" data-tab="governance" data-i18n="tab_governance">内政・传统・法令</button>
         <button class="tab" data-tab="events" data-i18n="tab_events">线索与百科</button>
         <button class="tab" data-tab="ai" data-i18n="tab_ai">外交情报</button>
+        <button class="tab" data-tab="military" data-i18n="tab_military">军事与星基</button>
         <button class="tab" data-tab="playbooks" data-i18n="tab_playbooks">策略技巧库</button>
         <button class="tab" data-tab="evolve"><span data-i18n="tab_evolve">自我进化</span> <span id="evolveCountBadge" class="tab-pill hidden">0</span></button>
       </nav>
@@ -104,6 +123,14 @@
             <tbody></tbody>
           </table>
         </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h3 data-i18n="sec_recent_deltas">最近变化 (Campaign Deltas)</h3>
+            <button id="btnRefreshLauncherDeltas" class="btn btn-xs" type="button">刷新</button>
+          </div>
+          <div id="launcherDeltasList" class="delta-list muted" data-i18n="no_recent_deltas">暂无状态变化记录，点击「同步快照」后自动对比。</div>
+        </div>
       </div>
 
       <!-- Unified Schedule & Council Agenda Tab -->
@@ -125,6 +152,14 @@
             <button class="btn btn-xs" data-speed="3">4x</button>
             <button class="btn btn-xs" data-speed="4">5x</button>
           </div>
+        </div>
+
+        <div class="card" id="schedLiveEventsWrapper">
+          <div class="row-between">
+            <h3 data-i18n="sec_live_events">实时弹窗事件分流</h3>
+            <button class="btn btn-xs" id="btnRefreshLiveEventsSched" type="button">刷新</button>
+          </div>
+          <div id="schedLiveEventsCard" class="muted">当前无待处理的实时弹窗事件。</div>
         </div>
 
         <div class="card-row">
@@ -189,6 +224,14 @@
             <div id="schedCooldownsBody" class="muted">暂无政策变更记录。</div>
             <div id="schedTradesBody" class="muted" style="margin-top:8px;"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h3 data-i18n="sec_recent_deltas">最近变化 (Campaign Deltas)</h3>
+            <button id="btnRefreshSchedDeltas" class="btn btn-xs" type="button">刷新</button>
+          </div>
+          <div id="schedDeltasList" class="delta-list muted" data-i18n="no_recent_deltas">暂无状态变化记录，点击「同步快照」后自动对比。</div>
         </div>
       </div>
 
@@ -265,6 +308,31 @@
           <div id="planetsGrid" class="cards-grid"></div>
         </div>
 
+        <div class="sub-section" id="constructionSection">
+          <div class="card">
+            <div class="row-between">
+              <h3 data-i18n="sec_construction">行星建造与法令决策</h3>
+              <span class="muted">支持 Dry-Run 校验</span>
+            </div>
+            <div class="construct-bar">
+              <select id="constructPlanetSelect" style="min-width:140px;"></select>
+              <select id="constructKindSelect">
+                <option value="queue_building" data-i18n="kind_building">建筑</option>
+                <option value="queue_district" data-i18n="kind_district">区划</option>
+                <option value="queue_zone" data-i18n="kind_zone">功能区</option>
+                <option value="clear_blocker" data-i18n="kind_blocker">清除障碍</option>
+                <option value="enact_decision" data-i18n="kind_decision">行星决策</option>
+              </select>
+              <input id="constructKeyInput" list="constructKeyList" placeholder="building_research_lab_1 / district_city / decision_..." style="flex:1;min-width:180px;" />
+              <datalist id="constructKeyList"></datalist>
+              <button id="btnConstructDryRun" class="btn btn-sm" type="button" data-i18n="btn_dry_run">试算校验</button>
+              <button id="btnConstructQueue" class="btn btn-sm btn-primary" type="button" data-i18n="btn_queue_now">加入队列</button>
+            </div>
+            <div id="constructQuickChips" class="construct-chips"></div>
+            <div id="constructFeedback" class="construct-feedback hidden"></div>
+          </div>
+        </div>
+
         <div class="sub-section">
           <div class="row-between">
             <h3 data-i18n="sec_research">正在研究与备选科技</h3>
@@ -300,6 +368,13 @@
       <div id="tab-events" class="tab-panel">
         <div class="voice-bar" data-scope="events" data-placeholder="语音或文字查事件/百科并让 AI 权衡利弊…"></div>
         <div class="card">
+          <div class="row-between">
+            <h3 data-i18n="sec_live_events">实时弹窗事件分流</h3>
+            <button id="btnRefreshLiveEventsTab" class="btn btn-xs" type="button">刷新</button>
+          </div>
+          <div id="eventsLiveCard" class="muted">当前无待处理的实时弹窗事件。</div>
+        </div>
+        <div class="card">
           <h3>事件脚本与在线 Stellaris Wiki 查证</h3>
           <div class="search-row">
             <select id="kbKind">
@@ -319,9 +394,9 @@
         </div>
       </div>
 
-      <!-- AI Empires Tab -->
+      <!-- AI Empires, Galactic Community & Diplomacy Tab -->
       <div id="tab-ai" class="tab-panel">
-        <div class="voice-bar" data-scope="ai" data-placeholder="语音或文字指导外交与情报…"></div>
+        <div class="voice-bar" data-scope="ai" data-placeholder="语音或文字指导外交、星海共同体、联邦与情报…"></div>
         <div class="card">
           <h3>已建交电脑帝国情报</h3>
           <table class="data-table" id="aiTable">
@@ -330,6 +405,104 @@
             </thead>
             <tbody></tbody>
           </table>
+        </div>
+
+        <div class="card" id="galcomCard">
+          <div class="row-between">
+            <h3 data-i18n="sec_galcom">星海共同体 (Galactic Community)</h3>
+            <div class="galcom-actions">
+              <button id="btnGalcomJoin" class="btn btn-xs btn-primary" type="button" data-i18n="btn_galcom_join">加入共同体</button>
+              <button id="btnGalcomLeave" class="btn btn-xs" type="button" data-i18n="btn_galcom_leave">退出共同体</button>
+            </div>
+          </div>
+          <div id="galcomSummary" class="muted">读取中…</div>
+          <div class="construct-bar" style="margin-top:8px;">
+            <input id="galcomResolutionInput" placeholder="resolution_... (提案/投票 ID)" style="flex:1;min-width:160px;" />
+            <button id="btnGalcomPropose" class="btn btn-xs btn-primary" type="button" data-i18n="btn_propose">提案</button>
+            <button id="btnGalcomSupport" class="btn btn-xs" type="button" data-i18n="btn_support">支持</button>
+            <button id="btnGalcomOppose" class="btn btn-xs" type="button" data-i18n="btn_oppose">反对</button>
+            <button id="btnGalcomAbstain" class="btn btn-xs" type="button" data-i18n="btn_abstain">弃权</button>
+            <button id="btnGalcomVeto" class="btn btn-xs btn-danger" type="button" data-i18n="btn_veto">否决</button>
+            <button id="btnGalcomFreeze" class="btn btn-xs" type="button" data-i18n="btn_freeze">冻结</button>
+          </div>
+          <div id="galcomResolutionsBody" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="card" id="diplomacyFedCard">
+          <div class="row-between">
+            <h3 data-i18n="sec_diplomacy_fed">外交提议・联邦・附庸协议</h3>
+            <button id="btnRefreshDiplo" class="btn btn-xs" type="button">刷新</button>
+          </div>
+          <div id="diploIncomingBody" class="muted">暂无待答复外交提议。</div>
+          <div class="card-row" style="margin-top:10px;">
+            <div>
+              <div class="mini-title">联邦 (Federations)</div>
+              <div id="diploFederationsBody" class="muted">—</div>
+            </div>
+            <div>
+              <div class="mini-title">附庸与宗主协议 (Agreements)</div>
+              <div id="diploAgreementsBody" class="muted">—</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Military / Fleets / Starbases / Wars Tab -->
+      <div id="tab-military" class="tab-panel">
+        <div class="voice-bar" data-scope="military" data-placeholder="语音或文字指导舰队、星基、宣称与战争…"></div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3 data-i18n="sec_wars">进行中的战争</h3>
+            <div id="warsList" class="muted">—</div>
+          </div>
+          <div class="card">
+            <div class="row-between">
+              <h3 data-i18n="sec_claims">星系宣称 (Claims)</h3>
+            </div>
+            <div class="construct-bar" style="margin-bottom:8px;">
+              <input id="claimSystemInput" placeholder="星系 ID (system_id)" style="flex:1;" />
+              <button id="btnAddClaim" class="btn btn-xs btn-primary" type="button" data-i18n="btn_add_claim">添加宣称</button>
+              <button id="btnRemoveClaim" class="btn btn-xs" type="button" data-i18n="btn_remove_claim">撤销宣称</button>
+            </div>
+            <table class="data-table" id="claimsTable">
+              <thead><tr><th>星系</th><th>目标帝国</th><th>层数</th><th>操作</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h3 data-i18n="sec_fleets">舰队编成与机动</h3>
+            <div class="fleet-toolbar">
+              <button id="btnMergeSelectedFleets" class="btn btn-xs btn-primary" type="button" data-i18n="btn_merge">合并所选舰队</button>
+              <button id="btnRefreshMilitary" class="btn btn-xs" type="button">刷新</button>
+            </div>
+          </div>
+          <table class="data-table" id="fleetsTable">
+            <thead>
+              <tr><th>选</th><th>舰队</th><th>类型</th><th>所在星系</th><th>战力/状态</th><th>操作</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3 data-i18n="sec_templates">舰队模板</h3>
+            <table class="data-table" id="templatesTable">
+              <thead><tr><th>模板名</th><th>设计/船型</th><th>目标数量</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3 data-i18n="sec_starbases">星基防线</h3>
+            <table class="data-table" id="starbasesTable">
+              <thead><tr><th>星系</th><th>等级</th><th>模块/建筑</th><th>操作</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -459,6 +632,57 @@
       </div>
     </div>
   </div>
+
+  <!-- Compact Floating HUD Mode (?compact=1) -->
+  <section id="compactHud" class="compact-hud hidden">
+    <header class="compact-header">
+      <div class="brand">
+        <div class="astrolabe-mark astrolabe-sm" aria-hidden="true"></div>
+        <div>
+          <div class="brand-title" data-i18n="hud_title">精简执政 HUD</div>
+          <div id="compactDateBadge" class="brand-sub">--</div>
+        </div>
+      </div>
+      <button id="btnExpandMain" class="btn btn-xs btn-primary" type="button" data-i18n="expand_main">展开主控制台</button>
+    </header>
+
+    <div class="compact-clock-bar">
+      <div style="display:flex;gap:4px;">
+        <button id="btnCompactPause" class="btn btn-xs" type="button" data-i18n="pause">暂停</button>
+        <button id="btnCompactResume" class="btn btn-xs btn-primary" type="button" data-i18n="resume">继续</button>
+      </div>
+      <div style="display:flex;gap:4px;">
+        <button id="btnCompactRun7d" class="btn btn-xs" type="button" data-i18n="run_7d">+7天</button>
+        <button id="btnCompactRunNext" class="btn btn-xs btn-primary" type="button" data-i18n="run_next_event">下个事件</button>
+      </div>
+    </div>
+
+    <div id="compactAttentionStrip" class="compact-attn-box muted">暂无紧急待办</div>
+
+    <div class="compact-section">
+      <div class="row-between">
+        <strong data-i18n="sec_live_events">实时弹窗事件分流</strong>
+        <span id="compactEventCount" class="badge badge-neutral">0</span>
+      </div>
+      <div id="compactLiveEvents" class="compact-scroll muted">当前无待处理的实时弹窗事件。</div>
+    </div>
+
+    <div class="compact-section">
+      <div class="row-between">
+        <strong data-i18n="pending_title">待确认操作</strong>
+        <span id="compactPendingCount" class="badge badge-warn">0</span>
+      </div>
+      <div id="compactPendingList" class="compact-scroll muted">—</div>
+    </div>
+
+    <div id="compactLastReply" class="compact-reply hidden"></div>
+
+    <div class="compact-voice-footer">
+      <button class="mic-btn" id="btnMicCompact" type="button" title="Voice">🎤</button>
+      <input id="compactVoiceInput" class="voice-input" data-i18n-placeholder="voice_quick_placeholder" placeholder="语音或文字快速下令…" />
+      <button id="btnCompactSend" class="btn btn-sm btn-primary" type="button" data-i18n="send">发送</button>
+    </div>
+  </section>
 
   <script src="/i18n.js"></script>
   <script src="/app.js"></script>

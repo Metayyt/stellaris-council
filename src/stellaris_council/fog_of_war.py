@@ -99,6 +99,12 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         if sid in visited:
             owner = s.owner_id if (s.owner_id in communicated) else None
             flags = ["hostile_system"] if "hostile_system" in s.flags else []
+            masked_claims = [
+                copy.deepcopy(c)
+                for c in (s.claims or [])
+                if str(c.get("owner") or "") == vid
+                or (s.owner_id == vid and str(c.get("owner") or "") in communicated)
+            ]
             masked_systems[sid] = StarSystem(
                 id=s.id,
                 name=s.name,
@@ -111,6 +117,7 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
                 planet_ids=list(s.planet_ids),
                 fleet_ids=[f for f in s.fleet_ids if f in vis_fleets],
                 flags=flags,
+                claims=masked_claims,
                 visibility="full",
             )
         else:
@@ -132,6 +139,7 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
                 planet_ids=[],
                 fleet_ids=[f for f in s.fleet_ids if f in vis_fleets],
                 flags=[],
+                claims=[],
                 visibility="sensor_fringe",
             )
 
@@ -189,6 +197,15 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         me.leaders = []
         me.factions = []
         me.monthly_market_trades = []
+        me.starbases = []
+        me.fleet_templates = []
+        me.archaeological_sites = []
+        me.astral_rifts = []
+        me.agreements = [
+            copy.deepcopy(ag)
+            for ag in (emp.agreements or [])
+            if str(ag.get("owner") or "") == vid or str(ag.get("target") or "") == vid
+        ]
         me.trade_deal_ids = [
             td_id
             for td_id, td in state.trade_deals.items()
@@ -315,6 +332,115 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
             # Legacy fixtures without participant lists: keep only when no strict fog
             continue
 
+    # 5. Mask Galactic Community (drop uncontacted empire IDs).
+    masked_gc: Dict[str, object] = {}
+    if state.galactic_community:
+        raw_gc = state.galactic_community
+        members = [str(m) for m in (raw_gc.get("members") or []) if str(m) in communicated]
+        council = [str(m) for m in (raw_gc.get("council") or []) if str(m) in communicated]
+        custodian = str(raw_gc.get("custodian") or "")
+        if custodian and custodian not in communicated:
+            custodian = ""
+        emperor = str(raw_gc.get("emperor") or "")
+        if emperor and emperor not in communicated:
+            emperor = ""
+        masked_proposed: List[Dict[str, object]] = []
+        for pr in raw_gc.get("proposed_resolutions") or []:
+            proposer = str(pr.get("proposer") or "")
+            target = str(pr.get("target") or "")
+            masked_proposed.append(
+                {
+                    "type": pr.get("type") or "",
+                    "proposer": proposer if (not proposer or proposer in communicated) else "",
+                    "target": target if (not target or target in communicated) else "",
+                    "supporters": [str(x) for x in (pr.get("supporters") or []) if str(x) in communicated],
+                    "opposers": [str(x) for x in (pr.get("opposers") or []) if str(x) in communicated],
+                }
+            )
+        sf_raw = raw_gc.get("senate_floor") or {}
+        masked_sf: Dict[str, object] = {}
+        if sf_raw:
+            sf_prop = str(sf_raw.get("proposer") or "")
+            masked_sf = {
+                "type": sf_raw.get("type") or "",
+                "proposer": sf_prop if (not sf_prop or sf_prop in communicated) else "",
+                "days_left": sf_raw.get("days_left") or 0,
+                "supporters": [str(x) for x in (sf_raw.get("supporters") or []) if str(x) in communicated],
+                "opposers": [str(x) for x in (sf_raw.get("opposers") or []) if str(x) in communicated],
+            }
+        masked_gc = {
+            "formed": bool(raw_gc.get("formed")),
+            "election": raw_gc.get("election") or 0,
+            "could_end_senate_session": bool(raw_gc.get("could_end_senate_session")),
+            "custodian": custodian,
+            "emperor": emperor,
+            "members": members,
+            "council": council,
+            "passed_resolutions": list(raw_gc.get("passed_resolutions") or []),
+            "proposed_resolutions": masked_proposed,
+            "senate_floor": masked_sf,
+            "emergency_fund": copy.deepcopy(raw_gc.get("emergency_fund") or {}),
+        }
+
+    # 6. Mask federations (only reveal federations involving contacted empires).
+    masked_feds: Dict[str, Dict[str, object]] = {}
+    for fid, fed in (state.federations or {}).items():
+        members = [str(m) for m in (fed.get("members") or []) if str(m) in communicated]
+        associates = [str(m) for m in (fed.get("associates") or []) if str(m) in communicated]
+        if not members and not associates:
+            continue
+        is_member = vid in members
+        leader = str(fed.get("leader") or "")
+        if leader and leader not in communicated:
+            leader = ""
+        masked_feds[fid] = {
+            "id": fid,
+            "name": fed.get("name") or fid,
+            "type": fed.get("type") or "",
+            "level": fed.get("level") or 1,
+            "experience": fed.get("experience") if is_member else None,
+            "cohesion": fed.get("cohesion") if is_member else None,
+            "leader": leader,
+            "members": members,
+            "associates": associates,
+            "laws": copy.deepcopy(fed.get("laws") or {}) if is_member else {},
+            "perks": list(fed.get("perks") or []) if is_member else [],
+            "succession_type": fed.get("succession_type") or "" if is_member else "",
+            "succession_term": fed.get("succession_term") or "" if is_member else "",
+            "start_date": fed.get("start_date") or "",
+        }
+
+    # 7. Mask vassal/overlord agreements (only viewer's own or contacted pairs).
+    masked_agreements: List[Dict[str, object]] = [
+        copy.deepcopy(ag)
+        for ag in (state.agreements or [])
+        if str(ag.get("owner") or "") == vid or str(ag.get("target") or "") == vid
+    ]
+
+    # 8. Mask archaeological sites & astral rifts (strictly player-visible only).
+    masked_sites: List[Dict[str, object]] = []
+    for s in state.archaeological_sites or []:
+        vis = [str(x) for x in (s.get("visible_to") or [])]
+        last_exc = str(s.get("last_excavator_country") or "")
+        if vid in vis or last_exc == vid:
+            sc = copy.deepcopy(s)
+            sc["visible_to"] = [vid] if vid in vis else []
+            masked_sites.append(sc)
+
+    masked_rifts: List[Dict[str, object]] = []
+    for r in state.astral_rifts or []:
+        vis = [str(x) for x in (r.get("visible_to") or [])]
+        owner_r = str(r.get("owner") or "")
+        if vid in vis or owner_r == vid:
+            rc = copy.deepcopy(r)
+            rc["visible_to"] = [vid] if vid in vis else []
+            masked_rifts.append(rc)
+
+    # Ensure player's own archaeological_sites & astral_rifts match masked lists.
+    if vid in masked_empires:
+        masked_empires[vid].archaeological_sites = copy.deepcopy(masked_sites)
+        masked_empires[vid].astral_rifts = copy.deepcopy(masked_rifts)
+
     return GameState(
         turn=state.turn,
         empires=masked_empires,
@@ -327,6 +453,11 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         systems=masked_systems,
         trade_deals=masked_deals,
         wars=masked_wars,
+        galactic_community=masked_gc,
+        federations=masked_feds,
+        agreements=masked_agreements,
+        archaeological_sites=masked_sites,
+        astral_rifts=masked_rifts,
         paused=state.paused,
         speed=state.speed,
         cheated_on_save=state.cheated_on_save,

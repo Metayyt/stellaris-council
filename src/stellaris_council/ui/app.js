@@ -5,11 +5,27 @@
     } catch { return null; }
   })();
 
+  const isCompactMode = (() => {
+    try {
+      return new URLSearchParams(window.location.search).get("compact") === "1";
+    } catch { return false; }
+  })();
+
   const state = {
     status: null,
     map: null,
     schedule: null,
     playbooks: null,
+    attention: null,
+    activeEvents: [],
+    deltas: [],
+    galcom: null,
+    diplomacy: null,
+    fleetsWars: null,
+    selectedFleetIds: new Set(),
+    compactMode: isCompactMode,
+    runUntilBusy: false,
+    pollTimer: null,
     targetEmpireId: null,
     activeTab: "launcher",
     selectedSystemId: null,
@@ -220,14 +236,24 @@
       bar.appendChild(sendBtn);
     });
 
-    $("btnMicChat").dataset.voiceTarget = "chatInput";
-    $("btnMicChat").onclick = () => toggleVoice("chatInput");
-    $("btnMicDoctrine").dataset.voiceTarget = "doctrineText";
-    $("btnMicDoctrine").onclick = () => toggleVoice("doctrineText");
-    $("btnVoiceLang").onclick = () => {
-      state.voiceLocale = state.voiceLocale === "zh-CN" ? "en-US" : "zh-CN";
-      $("btnVoiceLang").textContent = state.voiceLocale === "zh-CN" ? "中文" : "EN";
-    };
+    if ($("btnMicChat")) {
+      $("btnMicChat").dataset.voiceTarget = "chatInput";
+      $("btnMicChat").onclick = () => toggleVoice("chatInput");
+    }
+    if ($("btnMicDoctrine")) {
+      $("btnMicDoctrine").dataset.voiceTarget = "doctrineText";
+      $("btnMicDoctrine").onclick = () => toggleVoice("doctrineText");
+    }
+    if ($("btnMicCompact")) {
+      $("btnMicCompact").dataset.voiceTarget = "compactVoiceInput";
+      $("btnMicCompact").onclick = () => toggleVoice("compactVoiceInput");
+    }
+    if ($("btnVoiceLang")) {
+      $("btnVoiceLang").onclick = () => {
+        state.voiceLocale = state.voiceLocale === "zh-CN" ? "en-US" : "zh-CN";
+        $("btnVoiceLang").textContent = state.voiceLocale === "zh-CN" ? "中文" : "EN";
+      };
+    }
   }
 
   // ---------------- Process & Status ----------------
@@ -345,6 +371,7 @@
 
     const pausedStr = st.paused === true ? t("pause") : st.paused === false ? `${(st.speed ?? 0) + 1}x` : "Snapshot";
     $("dateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
+    if ($("compactDateBadge")) $("compactDateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
     if (st.speed !== null && st.speed !== undefined) $("speedSelect").value = String(st.speed);
 
     const evoBadge = $("evolveCountBadge");
@@ -357,15 +384,245 @@
     renderPending(st.pending_actions || []);
     renderProcessInfo(st.process);
 
+    if (state.compactMode) {
+      await Promise.all([
+        loadAttention(),
+        loadActiveEvents(),
+      ]);
+      return;
+    }
+
     await Promise.all([
+      loadAttention(),
+      loadActiveEvents(),
+      loadDeltas(),
       loadSchedule(),
       loadMap(),
       loadEmpire(),
       loadSafety(),
       loadAiEmpires(),
+      loadGalacticCommunity(),
+      loadDiplomacy(),
+      loadFleetsWars(),
       loadPlaybooks(),
       loadEvolveProposals(),
     ]);
+  }
+
+  function switchTab(tabName) {
+    const btn = document.querySelector(`.tab[data-tab="${tabName}"]`);
+    const panel = $(`tab-${tabName}`);
+    if (!btn || !panel) return;
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    panel.classList.add("active");
+    state.activeTab = tabName;
+    if (tabName === "map") drawGalaxy();
+    if (tabName === "schedule") { loadSchedule(); loadDeltas(); loadActiveEvents(); }
+    if (tabName === "events") loadActiveEvents();
+    if (tabName === "ai") { loadAiEmpires(); loadGalacticCommunity(); loadDiplomacy(); }
+    if (tabName === "military") loadFleetsWars();
+    if (tabName === "playbooks") loadPlaybooks();
+    if (tabName === "evolve") loadEvolveProposals();
+  }
+
+  // ---------------- Live Attention Strip & Run-Until ----------------
+  function inferAlertTab(alert) {
+    const link = alert?.link || {};
+    if (link.tab) return link.tab;
+    const tool = String(link.tool || "");
+    const kind = String(alert?.kind || "");
+    if (kind === "live_event" || tool.includes("event")) return "events";
+    if (kind.includes("trade") || tool.includes("trade") || tool.includes("safety")) return "economy";
+    if (kind.includes("diplo") || tool.includes("diplo") || tool.includes("galcom")) return "ai";
+    if (kind.includes("war") || kind.includes("fleet") || tool.includes("fleet")) return "military";
+    if (kind.includes("tech") || kind.includes("tradition") || kind.includes("perk")) return "governance";
+    return "schedule";
+  }
+
+  async function loadAttention() {
+    try {
+      const att = await apiGet(`/api/attention?empire_id=${encodeURIComponent(state.targetEmpireId || "")}`);
+      state.attention = att;
+      const evCount = Number(att.open_event_count || 0);
+      const alerts = att.alerts || [];
+      const highCount = alerts.filter(a => a.severity === "high").length;
+
+      const evBtn = $("attnEventsBtn");
+      const evCntEl = $("attnEventsCount");
+      if (evCntEl) evCntEl.textContent = String(evCount);
+      if (evBtn) {
+        evBtn.className = `attn-pill ${evCount > 0 ? (highCount > 0 ? "attn-pill-danger" : "attn-pill-warn") : "attn-pill-neutral"}`;
+      }
+      if ($("compactEventCount")) {
+        $("compactEventCount").textContent = String(evCount);
+        $("compactEventCount").className = `badge ${evCount > 0 ? (highCount > 0 ? "badge-danger" : "badge-warn") : "badge-neutral"}`;
+      }
+
+      const chipHtml = alerts.length
+        ? alerts.slice(0, 6).map((a) => {
+            const cls = a.severity === "high" ? "attn-chip-danger" : a.severity === "medium" ? "attn-chip-warn" : "attn-chip-info";
+            const tab = inferAlertTab(a);
+            const title = a.title || a.kind || "Alert";
+            return `<button type="button" class="attn-chip ${cls}" title="${escapeHtml(a.detail || "")}" onclick="window._jumpAlert('${escapeHtml(tab)}')">${escapeHtml(title)}</button>`;
+          }).join("")
+        : `<span class="muted">${escapeHtml(t("attn_clear"))}</span>`;
+
+      if ($("attnAlertsList")) $("attnAlertsList").innerHTML = chipHtml;
+      if ($("compactAttentionStrip")) {
+        $("compactAttentionStrip").innerHTML = chipHtml;
+      }
+    } catch {}
+  }
+
+  window._jumpAlert = (tab) => {
+    if (state.compactMode) {
+      expandMainWindow();
+      return;
+    }
+    switchTab(tab);
+  };
+
+  async function triggerRunUntil(params) {
+    if (state.runUntilBusy) return;
+    state.runUntilBusy = true;
+    const statusEl = $("runUntilStatus");
+    if (statusEl) statusEl.textContent = t("running_until");
+    try {
+      const res = await apiPost("/api/clock/run_until", params);
+      if (res.ok) {
+        const msg = `${res.stopped_reason || "done"} · ${res.end_date || "--"} (${res.elapsed_seconds ?? 0}s)`;
+        if (statusEl) statusEl.textContent = msg;
+        appendMsg("ai", `快进推进结束：${msg}`);
+      } else {
+        const err = res.error || res.stopped_reason || "unavailable";
+        if (statusEl) statusEl.textContent = err;
+        appendMsg("ai", `快进推进提示：${err}`);
+      }
+    } catch (e) {
+      if (statusEl) statusEl.textContent = String(e);
+    } finally {
+      state.runUntilBusy = false;
+      await refreshAll();
+    }
+  }
+
+  // ---------------- Live Event Pop-up Triage Card ----------------
+  function renderLiveEventsHtml(events, diagnostic, supported) {
+    if (!events || !events.length) {
+      const diagNote = (!supported && diagnostic) ? ` <span class="muted">(${escapeHtml(diagnostic)})</span>` : "";
+      return `<div class="muted">${escapeHtml(t("no_live_events"))}${diagNote}</div>`;
+    }
+    return events.map((ev) => {
+      const risk = ev.risk || {};
+      const tier = risk.risk_tier || "low";
+      const isHigh = tier === "high" || Boolean(risk.requires_approval);
+      const badgeCls = isHigh ? "badge-danger" : tier === "medium" ? "badge-warn" : "badge-ok";
+      const badgeText = isHigh ? t("risk_high") : tier === "medium" ? t("risk_medium") : t("risk_low");
+      const flagsText = (risk.flags || []).length ? ` · ${escapeHtml(risk.flags.join(", "))}` : "";
+      const winId = String(ev.window_id ?? "");
+      const opts = ev.options || [];
+      return `
+        <div class="live-event-card ${isHigh ? "live-event-high-risk" : ""}">
+          <div class="row-between">
+            <div>
+              <b>${escapeHtml(ev.title || ev.event_key || `Event #${winId}`)}</b>
+              ${ev.event_key ? `<span class="muted" style="margin-left:6px;">${escapeHtml(ev.event_key)}</span>` : ""}
+            </div>
+            <span class="badge ${badgeCls}">${escapeHtml(badgeText)}${flagsText}</span>
+          </div>
+          ${ev.description ? `<div class="live-event-desc">${escapeHtml(ev.description)}</div>` : ""}
+          ${isHigh && risk.summary ? `<div class="mini-meta" style="color:var(--crimson);font-weight:600;">${escapeHtml(risk.summary)}</div>` : ""}
+          <div class="event-options-list">
+            ${opts.map((opt) => {
+              const disabled = opt.enabled === false;
+              const optIdx = Number(opt.index ?? 0);
+              return `
+                <div class="event-option-row">
+                  <button type="button" class="btn btn-xs ${isHigh ? "btn-danger" : "btn-primary"} event-opt-btn" ${disabled ? "disabled" : ""}
+                    onclick="window._selectLiveEvent('${escapeHtml(winId)}', ${optIdx}, ${isHigh ? "true" : "false"})">
+                    ${optIdx + 1}. ${escapeHtml(opt.label || `Option ${optIdx + 1}`)}
+                  </button>
+                  ${opt.tooltip ? `<div class="event-opt-tooltip">${escapeHtml(opt.tooltip)}</div>` : ""}
+                </div>
+              `;
+            }).join("") || `<div class="muted">—</div>`}
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:7px;">
+            <button type="button" class="btn btn-xs" onclick="window._askCouncilEvent('${escapeHtml(winId)}')">${escapeHtml(t("ask_council_decide"))}</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function loadActiveEvents() {
+    try {
+      const data = await apiGet("/api/events/active");
+      state.activeEvents = data.events || [];
+      const html = renderLiveEventsHtml(state.activeEvents, data.diagnostic, data.supported);
+      if ($("schedLiveEventsCard")) $("schedLiveEventsCard").innerHTML = html;
+      if ($("eventsLiveCard")) $("eventsLiveCard").innerHTML = html;
+      if ($("compactLiveEvents")) $("compactLiveEvents").innerHTML = html;
+    } catch {}
+  }
+
+  window._selectLiveEvent = async (windowId, optIndex, isHighRisk) => {
+    if (isHighRisk) {
+      if (!window.confirm(t("risk_confirm_prompt"))) return;
+    }
+    const res = await apiPost("/api/events/select", {
+      window_id: windowId,
+      option_index: optIndex,
+      force_override: Boolean(isHighRisk),
+    });
+    if (res.requires_confirmation) {
+      appendMsg("ai", `高风险事件已暂停并加入待确认队列：${res.detail || res.pending_id || ""}`);
+    } else if (res.ok) {
+      appendMsg("ai", `已选择事件选项：window=${windowId}, option=${optIndex + 1}`);
+    } else {
+      appendMsg("ai", `事件选择未执行：${res.reason || res.detail || res.error || "failed"}`);
+    }
+    await Promise.all([loadActiveEvents(), loadAttention(), refreshStatusOnly()]);
+  };
+
+  window._askCouncilEvent = (windowId) => {
+    const ev = (state.activeEvents || []).find((e) => String(e.window_id) === String(windowId));
+    if (!ev) return;
+    const optSummary = (ev.options || []).map((o) => `[${Number(o.index) + 1}] ${o.label}${o.enabled === false ? " (disabled)" : ""}`).join("；");
+    sendChat(
+      `请裁决当前弹窗事件「${ev.title || ev.event_key || windowId}」（ID: ${ev.event_key || "unknown"}, window=${windowId}）。选项：${optSummary}。请结合本地事件脚本、风险评估与执政方针给出推荐选择。`,
+      "live_event_triage"
+    );
+  };
+
+  async function refreshStatusOnly() {
+    const st = await apiGet("/api/status");
+    state.status = st;
+    const pausedStr = st.paused === true ? t("pause") : st.paused === false ? `${(st.speed ?? 0) + 1}x` : "Snapshot";
+    $("dateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
+    if ($("compactDateBadge")) $("compactDateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
+    renderPending(st.pending_actions || []);
+  }
+
+  // ---------------- Campaign Delta Timeline ----------------
+  async function loadDeltas() {
+    try {
+      const data = await apiGet("/api/deltas?limit=25");
+      state.deltas = data.deltas || [];
+      const html = state.deltas.length
+        ? state.deltas.map((d) => `
+            <div class="delta-item">
+              <span class="delta-date">${escapeHtml(d.date || "--")}</span>
+              <span class="delta-tag">${escapeHtml(d.kind || d.event_type || "delta")}</span>
+              <span>${escapeHtml(d.summary || d.detail || JSON.stringify(d))}</span>
+            </div>
+          `).join("")
+        : `<div class="muted">${escapeHtml(t("no_recent_deltas"))}</div>`;
+      if ($("launcherDeltasList")) $("launcherDeltasList").innerHTML = html;
+      if ($("schedDeltasList")) $("schedDeltasList").innerHTML = html;
+    } catch {}
   }
 
   // ---------------- Unified Schedule & Council Agenda Tab ----------------
@@ -451,25 +708,25 @@
   }
 
   function renderPending(items) {
-    $("pendingCount").textContent = items.length;
-    const box = $("pendingList");
-    if (!items.length) {
-      box.innerHTML = `<div class="muted">—</div>`;
-      return;
-    }
-    box.innerHTML = items.map((p) => {
-      const blocked = p.guard?.risk_level === "blocked";
-      return `
-        <div class="pending-item">
-          <div><b>${escapeHtml(p.summary)}</b> <span class="badge ${blocked ? "badge-danger" : "badge-warn"}">${escapeHtml(p.guard?.risk_level || "safe")}</span></div>
-          <div class="muted" style="margin:3px 0;">${escapeHtml(p.guard?.reason || p.rationale)}</div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-xs ${blocked ? "btn-danger" : "btn-primary"}" onclick="window._approve('${p.id}', ${blocked})">${blocked ? "Override" : "Approve"}</button>
-            <button class="btn btn-xs" onclick="window._reject('${p.id}')">${escapeHtml(t("btn_reject_evolve"))}</button>
-          </div>
-        </div>
-      `;
-    }).join("");
+    const html = !items.length
+      ? `<div class="muted">—</div>`
+      : items.map((p) => {
+          const blocked = p.guard?.risk_level === "blocked";
+          return `
+            <div class="pending-item">
+              <div><b>${escapeHtml(p.summary)}</b> <span class="badge ${blocked ? "badge-danger" : "badge-warn"}">${escapeHtml(p.guard?.risk_level || "safe")}</span></div>
+              <div class="muted" style="margin:3px 0;">${escapeHtml(p.guard?.reason || p.rationale)}</div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-xs ${blocked ? "btn-danger" : "btn-primary"}" onclick="window._approve('${p.id}', ${blocked})">${blocked ? "Override" : "Approve"}</button>
+                <button class="btn btn-xs" onclick="window._reject('${p.id}')">${escapeHtml(t("btn_reject_evolve"))}</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+    if ($("pendingCount")) $("pendingCount").textContent = items.length;
+    if ($("pendingList")) $("pendingList").innerHTML = html;
+    if ($("compactPendingCount")) $("compactPendingCount").textContent = items.length;
+    if ($("compactPendingList")) $("compactPendingList").innerHTML = html;
   }
 
   window._approve = async (id, force) => {
@@ -736,6 +993,48 @@
       </div>
     `).join("") || `<div class="muted">—</div>`;
 
+    // Populate Planetary Construction & Decision quick controls
+    const cPlanetSel = $("constructPlanetSelect");
+    if (cPlanetSel) {
+      const prevPid = cPlanetSel.value;
+      cPlanetSel.innerHTML = (emp.planets || []).map((pl) =>
+        `<option value="${escapeHtml(pl.id)}">${escapeHtml(pl.name)} (#${escapeHtml(pl.id)})</option>`
+      ).join("") || `<option value="">--</option>`;
+      if (prevPid && (emp.planets || []).some((pl) => String(pl.id) === prevPid)) cPlanetSel.value = prevPid;
+    }
+    const cKeyList = $("constructKeyList");
+    if (cKeyList) {
+      const suggestions = [
+        "building_research_lab_1",
+        "building_foundry_1",
+        "building_factory_1",
+        "building_holo_theatres",
+        "building_bureaucratic_1",
+        "building_commercial_zone",
+        "district_city",
+        "district_mining",
+        "district_generator",
+        "district_farming",
+        "district_industrial",
+        ...(emp.eligible_decisions || []).map((d) => typeof d === "string" ? d : (d.key || "")),
+      ].filter(Boolean);
+      cKeyList.innerHTML = [...new Set(suggestions)].map((k) => `<option value="${escapeHtml(k)}"></option>`).join("");
+    }
+    const cChips = $("constructQuickChips");
+    if (cChips && emp.is_player) {
+      const quickItems = [
+        { label: "研究所", kind: "queue_building", key: "building_research_lab_1" },
+        { label: "合金铸造", kind: "queue_building", key: "building_foundry_1" },
+        { label: "全息剧场", kind: "queue_building", key: "building_holo_theatres" },
+        { label: "城市区划", kind: "queue_district", key: "district_city" },
+        { label: "采矿区划", kind: "queue_district", key: "district_mining" },
+        { label: "发电区划", kind: "queue_district", key: "district_generator" },
+      ];
+      cChips.innerHTML = quickItems.map((q) =>
+        `<button type="button" class="chip" onclick="window._fillConstruct('${q.kind}', '${q.key}')">${escapeHtml(q.label)}</button>`
+      ).join("");
+    }
+
     // Currently researching + alternatives per science branch
     const curByArea = {};
     for (const cr of emp.current_research_list || []) curByArea[cr.area] = cr;
@@ -967,8 +1266,257 @@
   window._switchEmpire = async (eid) => {
     state.targetEmpireId = eid;
     $("targetEmpire").value = eid;
-    await Promise.all([loadSchedule(), loadEmpire(), loadSafety()]);
+    await Promise.all([loadSchedule(), loadEmpire(), loadSafety(), loadGalacticCommunity(), loadDiplomacy(), loadFleetsWars()]);
   };
+
+  // ---------------- Planetary Construction Quick Controls ----------------
+  window._fillConstruct = (kind, key) => {
+    if ($("constructKindSelect")) $("constructKindSelect").value = kind;
+    if ($("constructKeyInput")) $("constructKeyInput").value = key;
+  };
+
+  async function submitConstruction(dryRun) {
+    const pid = $("constructPlanetSelect")?.value || "";
+    const kind = $("constructKindSelect")?.value || "queue_building";
+    const key = $("constructKeyInput")?.value?.trim() || "";
+    const fb = $("constructFeedback");
+    if (!key) {
+      if (fb) {
+        fb.className = "construct-feedback err";
+        fb.textContent = "请输入建筑 / 区划 / 功能区 / 障碍 / 决策 key。";
+      }
+      return;
+    }
+    const payload = kind === "enact_decision" ? { decision: key, key } : { key };
+    const res = await apiPost("/api/construction/queue", {
+      empire_id: state.targetEmpireId,
+      planet_id: pid || undefined,
+      kind,
+      payload,
+      dry_run: Boolean(dryRun),
+      summary: `${dryRun ? "[试算] " : ""}${kind}: ${key}`,
+    });
+    if (fb) {
+      const ok = Boolean(res.ok);
+      fb.className = `construct-feedback ${ok ? "ok" : "err"}`;
+      fb.textContent = `${dryRun ? "Dry-Run" : "Execute"}: ${res.reason || res.detail || res.status || res.error || (ok ? "OK" : "Rejected")}`;
+    }
+    if (!dryRun) {
+      appendMsg("ai", `建造指令：${res.status || (res.ok ? "ok" : "rejected")} — ${res.detail || res.reason || res.error || ""}`);
+      await refreshAll();
+    }
+  }
+
+  // ---------------- Galactic Community & Diplomacy/Federations ----------------
+  async function loadGalacticCommunity() {
+    const elSum = $("galcomSummary");
+    const elBody = $("galcomResolutionsBody");
+    if (!elSum || !elBody) return;
+    try {
+      const gc = await apiGet(`/api/galactic_community?empire_id=${encodeURIComponent(state.targetEmpireId || "")}`);
+      state.galcom = gc;
+      if (!gc.supported && gc.diagnostic) {
+        elSum.textContent = `暂未接入共同体投影（${gc.diagnostic}）`;
+        elBody.innerHTML = "";
+        return;
+      }
+      elSum.innerHTML = `
+        状态：<b>${gc.formed ? "已成立" : "未成立"}</b> ·
+        本国身份：<b>${gc.player_is_member ? "成员国" : "非成员"}</b> ·
+        成员数：<b>${(gc.members || []).length}</b>
+        ${gc.senate_in_session ? ` · <span class="badge badge-info">参议院开会中</span>` : ""}
+      `;
+      const resList = gc.resolutions || gc.proposed_resolutions || gc.active_resolutions || [];
+      elBody.innerHTML = resList.length
+        ? `<table class="data-table"><thead><tr><th>决议</th><th>状态/支持</th><th>操作</th></tr></thead><tbody>` +
+          resList.map((r) => {
+            const rkey = r.key || r.id || r.resolution || "";
+            const label = r.label || rkey;
+            return `
+              <tr>
+                <td><b>${escapeHtml(label)}</b></td>
+                <td>${escapeHtml(r.status || r.category || "--")}</td>
+                <td style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-xs" onclick="window._galcomAction('galcom_support', '${escapeHtml(rkey)}')">${escapeHtml(t("btn_support"))}</button>
+                  <button type="button" class="btn btn-xs" onclick="window._galcomAction('galcom_oppose', '${escapeHtml(rkey)}')">${escapeHtml(t("btn_oppose"))}</button>
+                  <button type="button" class="btn btn-xs" onclick="window._galcomAction('galcom_abstain', '${escapeHtml(rkey)}')">${escapeHtml(t("btn_abstain"))}</button>
+                  <button type="button" class="btn btn-xs btn-danger" onclick="window._galcomAction('galcom_veto', '${escapeHtml(rkey)}')">${escapeHtml(t("btn_veto"))}</button>
+                </td>
+              </tr>
+            `;
+          }).join("") +
+          `</tbody></table>`
+        : `<div class="muted">当前无待表决决议。</div>`;
+    } catch {}
+  }
+
+  window._galcomAction = async (kind, resolution) => {
+    const resKey = resolution ?? ($("galcomResolutionInput")?.value?.trim() || "");
+    const res = await apiPost("/api/galcom/action", {
+      empire_id: state.targetEmpireId,
+      kind,
+      payload: resKey ? { resolution: resKey } : {},
+      summary: `${kind}${resKey ? `: ${resKey}` : ""}`,
+    });
+    appendMsg("ai", `星海共同体指令：${res.status || (res.ok ? "ok" : "rejected")} — ${res.detail || res.error || ""}`);
+    await loadGalacticCommunity();
+  };
+
+  async function loadDiplomacy() {
+    const incEl = $("diploIncomingBody");
+    const fedEl = $("diploFederationsBody");
+    const agrEl = $("diploAgreementsBody");
+    if (!incEl || !fedEl || !agrEl) return;
+    try {
+      const d = await apiGet(`/api/diplomacy?empire_id=${encodeURIComponent(state.targetEmpireId || "")}`);
+      state.diplomacy = d;
+      if (!d.supported && d.diagnostic) {
+        incEl.textContent = `暂未接入外交投影（${d.diagnostic}）`;
+        fedEl.textContent = "—";
+        agrEl.textContent = "—";
+        return;
+      }
+      const incoming = d.incoming_actions || [];
+      incEl.innerHTML = incoming.length
+        ? `<table class="data-table"><thead><tr><th>提议</th><th>发起方</th><th>截止</th><th>操作</th></tr></thead><tbody>` +
+          incoming.map((a) => `
+            <tr>
+              <td><b>${escapeHtml(a.action_type || a.type || "offer")}</b></td>
+              <td>${escapeHtml(a.actor_name || a.actor_id || "--")}</td>
+              <td>${escapeHtml(a.timeout || "--")}</td>
+              <td style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-xs btn-primary" onclick="window._diploRespond('${escapeHtml(a.id || a.action_type || "")}', '${escapeHtml(a.actor_id || "")}', true)">${escapeHtml(t("btn_accept"))}</button>
+                <button type="button" class="btn btn-xs btn-danger" onclick="window._diploRespond('${escapeHtml(a.id || a.action_type || "")}', '${escapeHtml(a.actor_id || "")}', false)">${escapeHtml(t("btn_decline"))}</button>
+              </td>
+            </tr>
+          `).join("") +
+          `</tbody></table>`
+        : `<div class="muted">暂无待答复外交提议。</div>`;
+
+      const feds = d.federations || [];
+      fedEl.innerHTML = feds.length
+        ? feds.map((f) => `<div class="mini-card" style="margin-bottom:6px;"><b>${escapeHtml(f.name || f.id)}</b> · ${escapeHtml(f.type || "--")} <span class="badge badge-info">Lv ${f.level ?? "--"}</span><div class="mini-meta">${(f.member_names || f.members || []).map(escapeHtml).join("、")}</div></div>`).join("")
+        : `<div class="muted">未加入联邦。</div>`;
+
+      const agrs = d.agreements || [];
+      agrEl.innerHTML = agrs.length
+        ? agrs.map((ag) => `<div class="mini-card" style="margin-bottom:6px;"><b>${escapeHtml(ag.subject_name || ag.subject_id || "--")}</b> ↔ ${escapeHtml(ag.overlord_name || ag.overlord_id || "--")}<div class="mini-meta">${escapeHtml(ag.preset || ag.type || "agreement")}</div></div>`).join("")
+        : `<div class="muted">暂无附庸/宗主协议。</div>`;
+    } catch {}
+  }
+
+  window._diploRespond = async (actionId, actorId, accept) => {
+    const res = await apiPost("/api/diplomacy/action", {
+      empire_id: state.targetEmpireId,
+      kind: "diplo_respond",
+      payload: { action_id: actionId, target_empire_id: actorId, accept: Boolean(accept) },
+      summary: `${accept ? "接受" : "拒绝"}外交提议 ${actionId}`,
+    });
+    appendMsg("ai", `外交答复：${res.status || (res.ok ? "ok" : "rejected")} — ${res.detail || res.error || ""}`);
+    await Promise.all([loadDiplomacy(), loadSchedule()]);
+  };
+
+  // ---------------- Military / Fleets / Starbases / Wars Tab ----------------
+  async function loadFleetsWars() {
+    const warsEl = $("warsList");
+    const claimsBody = document.querySelector("#claimsTable tbody");
+    const fleetsBody = document.querySelector("#fleetsTable tbody");
+    const tmplBody = document.querySelector("#templatesTable tbody");
+    const sbBody = document.querySelector("#starbasesTable tbody");
+    if (!fleetsBody) return;
+    try {
+      const data = await apiGet(`/api/fleets_wars?empire_id=${encodeURIComponent(state.targetEmpireId || "")}`);
+      state.fleetsWars = data;
+      const wars = data.wars || [];
+      if (warsEl) {
+        warsEl.innerHTML = wars.length
+          ? wars.map((w) => `
+              <div class="mini-card" style="margin-bottom:6px;">
+                <b>${escapeHtml(w.name || w.id)}</b>
+                <div class="mini-meta">攻方疲惫 ${w.attacker_exhaustion ?? "--"}% · 守方疲惫 ${w.defender_exhaustion ?? "--"}%</div>
+              </div>
+            `).join("")
+          : `<div class="muted">${data.supported === false && data.diagnostic ? escapeHtml(data.diagnostic) : "当前无进行中的战争。"}</div>`;
+      }
+      if (claimsBody) {
+        const claims = data.claims || [];
+        claimsBody.innerHTML = claims.map((c) => `
+          <tr>
+            <td><b>${escapeHtml(c.system_name || c.system_id)}</b></td>
+            <td>${escapeHtml(c.target_name || c.owner_name || "--")}</td>
+            <td>${c.claims ?? c.level ?? 1}</td>
+            <td><button type="button" class="btn btn-xs" onclick="window._fleetAction('remove_claim', {system_id:'${escapeHtml(c.system_id)}'})">${escapeHtml(t("btn_remove_claim"))}</button></td>
+          </tr>
+        `).join("") || `<tr><td colspan="4" class="muted">—</td></tr>`;
+      }
+      const fleets = data.fleets || [];
+      fleetsBody.innerHTML = fleets.map((f) => {
+        const fid = String(f.id ?? "");
+        const chk = state.selectedFleetIds.has(fid) ? "checked" : "";
+        return `
+          <tr>
+            <td><input type="checkbox" class="fleet-chk" value="${escapeHtml(fid)}" ${chk} /></td>
+            <td><b>${escapeHtml(f.name || `Fleet #${fid}`)}</b></td>
+            <td><span class="badge badge-info">${escapeHtml(f.type || f.kind || "fleet")}</span></td>
+            <td>${escapeHtml(f.system_name || f.system_id || "--")}</td>
+            <td>${f.military_power !== undefined && f.military_power !== null ? Math.round(f.military_power) : escapeHtml(f.status || "--")}</td>
+            <td style="display:flex;gap:4px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs" onclick="window._fleetAction('fleet_upgrade', {fleet_id:'${escapeHtml(fid)}'})">${escapeHtml(t("btn_upgrade"))}</button>
+              <button type="button" class="btn btn-xs" onclick="window._fleetAction('fleet_survey', {fleet_id:'${escapeHtml(fid)}', system_id:'${escapeHtml(f.system_id || "")}'})">${escapeHtml(t("btn_survey"))}</button>
+              <button type="button" class="btn btn-xs" onclick="window._fleetAction('fleet_cancel_orders', {fleet_id:'${escapeHtml(fid)}'})">${escapeHtml(t("btn_cancel_orders"))}</button>
+            </td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="6" class="muted">—</td></tr>`;
+      fleetsBody.querySelectorAll(".fleet-chk").forEach((el) => {
+        el.onchange = () => {
+          if (el.checked) state.selectedFleetIds.add(el.value);
+          else state.selectedFleetIds.delete(el.value);
+        };
+      });
+
+      if (tmplBody) {
+        const tmpls = data.templates || [];
+        tmplBody.innerHTML = tmpls.map((tp) => `
+          <tr>
+            <td><b>${escapeHtml(tp.name || tp.id)}</b></td>
+            <td>${escapeHtml(tp.design_summary || tp.ships || "--")}</td>
+            <td>${tp.target_count ?? tp.count ?? "--"}</td>
+          </tr>
+        `).join("") || `<tr><td colspan="3" class="muted">—</td></tr>`;
+      }
+      if (sbBody) {
+        const sbs = data.starbases || [];
+        sbBody.innerHTML = sbs.map((sb) => `
+          <tr>
+            <td><b>${escapeHtml(sb.system_name || sb.system_id || sb.id)}</b></td>
+            <td><span class="badge badge-info">${escapeHtml(sb.level || sb.starbase_level || "--")}</span></td>
+            <td>${escapeHtml((sb.modules || []).concat(sb.buildings || []).join(", ") || "--")}</td>
+            <td><button type="button" class="btn btn-xs btn-primary" onclick="window._fleetAction('upgrade_starbase', {starbase_id:'${escapeHtml(sb.id || "")}', system_id:'${escapeHtml(sb.system_id || "")}'})">${escapeHtml(t("btn_upgrade_starbase"))}</button></td>
+          </tr>
+        `).join("") || `<tr><td colspan="4" class="muted">—</td></tr>`;
+      }
+    } catch {}
+  }
+
+  window._fleetAction = async (kind, payload) => {
+    const res = await apiPost("/api/fleet/action", {
+      empire_id: state.targetEmpireId,
+      kind,
+      payload: payload || {},
+      summary: `${kind}`,
+    });
+    appendMsg("ai", `军事/舰队指令：${res.status || (res.ok ? "ok" : "rejected")} — ${res.detail || res.error || ""}`);
+    await loadFleetsWars();
+  };
+
+  function expandMainWindow() {
+    if (window.__STELLARIS_NATIVE_HUD__ && window.webkit?.messageHandlers?.windowMode) {
+      window.webkit.messageHandlers.windowMode.postMessage({ action: "showMain" });
+      return;
+    }
+    window.location.href = window.location.pathname;
+  }
 
   // ---------------- Strategy Playbooks Tab ----------------
   async function loadPlaybooks() {
@@ -1086,6 +1634,10 @@
       ui_context: currentUiContext(scope),
     });
     appendMsg("ai", res.reply || res.error || "(empty)", res.tool_traces);
+    if ($("compactLastReply")) {
+      $("compactLastReply").textContent = res.reply || res.error || "";
+      $("compactLastReply").classList.remove("hidden");
+    }
     renderPending(res.pending_actions || []);
     loadEvolveProposals();
   }
@@ -1185,18 +1737,74 @@
 
   // ---------------- Wire Events ----------------
   document.querySelectorAll(".tab").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      state.activeTab = btn.dataset.tab;
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
-      if (btn.dataset.tab === "map") drawGalaxy();
-      if (btn.dataset.tab === "schedule") loadSchedule();
-      if (btn.dataset.tab === "playbooks") loadPlaybooks();
-      if (btn.dataset.tab === "evolve") loadEvolveProposals();
-    };
+    btn.onclick = () => switchTab(btn.dataset.tab);
   });
+
+  if (state.compactMode) {
+    document.body.classList.add("compact-mode");
+    if ($("compactHud")) $("compactHud").classList.remove("hidden");
+  }
+  if (window.__STELLARIS_NATIVE_HUD__ && $("btnCompactHud")) {
+    $("btnCompactHud").classList.remove("hidden");
+    $("btnCompactHud").onclick = () => {
+      window.webkit?.messageHandlers?.windowMode?.postMessage({ action: "toggleCompact" });
+    };
+  }
+  if ($("btnExpandMain")) $("btnExpandMain").onclick = expandMainWindow;
+
+  if ($("attnEventsBtn")) $("attnEventsBtn").onclick = () => switchTab("events");
+  if ($("btnRun7d")) $("btnRun7d").onclick = () => triggerRunUntil({ days: 7 });
+  if ($("btnRun30d")) $("btnRun30d").onclick = () => triggerRunUntil({ days: 30 });
+  if ($("btnRunNextEvent")) $("btnRunNextEvent").onclick = () => triggerRunUntil({ days: 365, max_seconds: 30 });
+  if ($("btnCompactRun7d")) $("btnCompactRun7d").onclick = () => triggerRunUntil({ days: 7 });
+  if ($("btnCompactRunNext")) $("btnCompactRunNext").onclick = () => triggerRunUntil({ days: 365, max_seconds: 30 });
+  if ($("btnRefreshLiveEventsSched")) $("btnRefreshLiveEventsSched").onclick = loadActiveEvents;
+  if ($("btnRefreshLiveEventsTab")) $("btnRefreshLiveEventsTab").onclick = loadActiveEvents;
+  if ($("btnRefreshLauncherDeltas")) $("btnRefreshLauncherDeltas").onclick = loadDeltas;
+  if ($("btnRefreshSchedDeltas")) $("btnRefreshSchedDeltas").onclick = loadDeltas;
+  if ($("btnConstructDryRun")) $("btnConstructDryRun").onclick = () => submitConstruction(true);
+  if ($("btnConstructQueue")) $("btnConstructQueue").onclick = () => submitConstruction(false);
+  if ($("btnGalcomJoin")) $("btnGalcomJoin").onclick = () => window._galcomAction("galcom_join", "");
+  if ($("btnGalcomLeave")) $("btnGalcomLeave").onclick = () => window._galcomAction("galcom_leave", "");
+  if ($("btnGalcomPropose")) $("btnGalcomPropose").onclick = () => window._galcomAction("galcom_propose");
+  if ($("btnGalcomSupport")) $("btnGalcomSupport").onclick = () => window._galcomAction("galcom_support");
+  if ($("btnGalcomOppose")) $("btnGalcomOppose").onclick = () => window._galcomAction("galcom_oppose");
+  if ($("btnGalcomAbstain")) $("btnGalcomAbstain").onclick = () => window._galcomAction("galcom_abstain");
+  if ($("btnGalcomVeto")) $("btnGalcomVeto").onclick = () => window._galcomAction("galcom_veto");
+  if ($("btnGalcomFreeze")) $("btnGalcomFreeze").onclick = () => window._galcomAction("galcom_freeze");
+  if ($("btnRefreshDiplo")) $("btnRefreshDiplo").onclick = loadDiplomacy;
+  if ($("btnRefreshMilitary")) $("btnRefreshMilitary").onclick = loadFleetsWars;
+  if ($("btnAddClaim")) $("btnAddClaim").onclick = () => {
+    const sid = $("claimSystemInput")?.value?.trim();
+    if (sid) window._fleetAction("add_claim", { system_id: sid });
+  };
+  if ($("btnRemoveClaim")) $("btnRemoveClaim").onclick = () => {
+    const sid = $("claimSystemInput")?.value?.trim();
+    if (sid) window._fleetAction("remove_claim", { system_id: sid });
+  };
+  if ($("btnMergeSelectedFleets")) $("btnMergeSelectedFleets").onclick = () => {
+    const ids = Array.from(state.selectedFleetIds);
+    if (ids.length < 2) {
+      appendMsg("ai", "请先勾选至少 2 支舰队再合并。");
+      return;
+    }
+    window._fleetAction("merge_fleets", { fleet_ids: ids });
+  };
+  if ($("btnCompactPause")) $("btnCompactPause").onclick = () => doClock({ action: "pause" });
+  if ($("btnCompactResume")) $("btnCompactResume").onclick = () => doClock({ action: "resume" });
+  if ($("btnCompactSend")) $("btnCompactSend").onclick = () => {
+    const inp = $("compactVoiceInput");
+    const text = inp?.value?.trim();
+    if (!text) return;
+    inp.value = "";
+    sendChat(text, "compact_hud");
+  };
+  if ($("compactVoiceInput")) $("compactVoiceInput").onkeydown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("btnCompactSend")?.click();
+    }
+  };
 
   $("langSelect").onchange = async (e) => {
     const lang = e.target.value;
@@ -1434,4 +2042,11 @@
   appendMsg("ai", "欢迎来到 Stellaris Council。你可以切换中/英文界面、在「策略技巧库」勾选流派技巧注入 AI、在星图上调整朝向或框选星域，并通过「自我进化」审批 AI 提出的启动台改进补丁。");
   refreshAll();
   window.addEventListener("resize", drawGalaxy);
+  state.pollTimer = setInterval(() => {
+    if (document.hidden || state.runUntilBusy) return;
+    if (state.status?.bridge?.connected || state.compactMode) {
+      loadAttention();
+      loadActiveEvents();
+    }
+  }, state.compactMode ? 4000 : 8000);
 })();

@@ -25,7 +25,36 @@ inline constexpr uintptr_t kColonyTypeDBPtr = 0x035ac550ULL;
 inline constexpr uintptr_t kTraditionDBPtr = 0x035aabc0ULL;
 inline constexpr uintptr_t kAscPerkDBPtr = 0x035aabd0ULL;
 inline constexpr uintptr_t kDecisionDBPtr = 0x035ac548ULL;
+inline constexpr uintptr_t kBuildingTypeDBPtr = 0x035aae40ULL;
+inline constexpr uintptr_t kDistrictTypeDBPtr = 0x035ab628ULL;
+inline constexpr uintptr_t kZoneTypeDBPtr = 0x035ab648ULL;
+inline constexpr uintptr_t kStrategicResourceDBPtr = 0x035aa0c0ULL;
+inline constexpr uintptr_t kStarbaseBuildingDBPtr = 0x035b02e8ULL;
+inline constexpr uintptr_t kStarbaseModuleDBPtr = 0x035b02e0ULL;
+inline constexpr uintptr_t kStarbaseLevelTypeDBPtr = 0x035acae0ULL;
+inline constexpr uintptr_t kResolutionTypeDBPtr = 0x035ac010ULL;
+inline constexpr uintptr_t kRelicsDBPtr = 0x035abc80ULL;
+inline constexpr uintptr_t kDiploActionTypeDBPtr = 0x035aa248ULL;
+inline constexpr uintptr_t kWarGoalTypeDBPtr = 0x035ab670ULL;
+inline constexpr uintptr_t kFederationLawDBPtr = 0x035afa38ULL;
 } // namespace glob
+
+namespace vt {
+inline constexpr uintptr_t CEventWindow = 0x033d3cc0ULL;
+inline constexpr uintptr_t CStartScreenWindow = 0x03452f68ULL;
+inline constexpr uintptr_t CAnomalyWindow = 0x033a8728ULL;
+inline constexpr uintptr_t CFirstContactView = 0x033d7a58ULL;
+inline constexpr uintptr_t CInGameIdler = 0x032aabf8ULL;
+inline constexpr uintptr_t CBuildableArmy = 0x0337fc48ULL;
+inline constexpr uintptr_t CBuildableBuilding = 0x03381db0ULL;
+inline constexpr uintptr_t CBuildableDistrict = 0x033826e8ULL;
+inline constexpr uintptr_t CBuildableZone = 0x03382998ULL;
+inline constexpr uintptr_t CBuildableClearDepositBlocker = 0x03382be0ULL;
+inline constexpr uintptr_t CBuildableShip = 0x03383ef0ULL;
+inline constexpr uintptr_t CBuildableStarbaseModule = 0x03385148ULL;
+inline constexpr uintptr_t CBuildableStarbaseBuilding = 0x03384fc0ULL;
+inline constexpr uintptr_t CBuildableStarbaseUpgrade = 0x033852a8ULL;
+} // namespace vt
 
 namespace fn {
 inline constexpr uintptr_t PostCommand = 0x007b04c4ULL;
@@ -35,6 +64,11 @@ inline constexpr uintptr_t SplitConsoleLine = 0x001e1814ULL;
 inline constexpr uintptr_t ConsoleCmdMgrCreate = 0x0271f92cULL;
 inline constexpr uintptr_t ConsoleCmdMgrExecute = 0x0271fef4ULL;
 inline constexpr uintptr_t OperatorNew = 0x02bdba6cULL;
+inline constexpr uintptr_t EventOptionPostSelection = 0x0160ec80ULL;
+inline constexpr uintptr_t SelectEventOptionCmdCtor = 0x0050f130ULL;
+inline constexpr uintptr_t SelectEventOptionCmdCopyCtor = 0x0050f248ULL;
+inline constexpr uintptr_t BuildableBaseSlot3 = 0x001e228cULL;
+inline constexpr uintptr_t BuildableBaseSlot4 = 0x001e2348ULL;
 } // namespace fn
 
 namespace off {
@@ -45,6 +79,9 @@ inline constexpr uintptr_t kIdlerInMidTick = 0x05b8ULL;
 inline constexpr uintptr_t kIdlerExiting = 0x0a48ULL;
 inline constexpr uintptr_t kGameStateSubTick = 0x0008ULL;
 inline constexpr uintptr_t kGameStateNumPlayers = 0x0024ULL;
+inline constexpr uintptr_t kGameStateDate = 0x00b8ULL;
+inline constexpr uintptr_t kDateEpochTicks = 0x29c55c0ULL;
+inline constexpr uintptr_t kDateTicksPerYear = 0x21c0ULL;
 } // namespace off
 
 struct FieldSpec {
@@ -68,6 +105,15 @@ struct CommandSpec {
     size_t field_count;
 };
 
+inline constexpr FieldSpec kFields_CAbstainProposedResolutionCommand[] = {
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CActivateAstralActionCommand[] = {
+    { 0x2cb1u, 0x28u, "ref_or_obj" },
+    { 0x2e1cu, 0x2cu, "ref_or_obj" },
+    { 0x42dau, 0x20u, "ptr" },
+};
 inline constexpr FieldSpec kFields_CActivateRelicCommand[] = {
     { 0x2cb1u, 0x48u, "ref_or_obj" },
     { 0x3d34u, 0x20u, "ref_or_obj" },
@@ -84,8 +130,33 @@ inline constexpr FieldSpec kFields_CAddEdictCommand[] = {
 inline constexpr FieldSpec kFields_CAddMonthlyTradeCommand[] = {
     { 0x3403u, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CAddSystemClaimCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x30bfu, 0x20u, "ref_or_obj" },
+    { 0x3006u, 0x24u, "u32" },
+};
+inline constexpr FieldSpec kFields_CAddTraitFromPoolCommand[] = {
+    { 0x4087u, 0x1cu, "ref_or_obj" },
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+    { 0x2c42u, 0x28u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CArtifactActionCommand[] = {
+    { 0x2cb1u, 0x28u, "ref_or_obj" },
+    { 0x3d37u, 0x20u, "ptr" },
+};
+inline constexpr FieldSpec kFields_CAssignLeaderCommand[] = {
+    { 0x4087u, 0x1cu, "ref_or_obj" },
+};
 inline constexpr FieldSpec kFields_CAutoResearchTechnologyCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CBorrowDiploWeightForResolutionCommand[] = {
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CCancelResearchSpecialProjectCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x2db8u, 0x20u, "u32" },
 };
 inline constexpr FieldSpec kFields_CCancelResearchTechnologyCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
@@ -104,8 +175,42 @@ inline constexpr FieldSpec kFields_CCountryActivateTraditionCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x0041u, 0x20u, "ptr" },
 };
+inline constexpr FieldSpec kFields_CCreateVassalCommand[] = {
+    { 0x2b75u, 0x24u, "ref_or_obj" },
+    { 0x001bu, 0x28u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CDestroyBuildingCommand[] = {
+    { 0x396eu, 0x1cu, "ref_or_obj" },
+    { 0x2bdbu, 0x20u, "ref_or_obj" },
+    { 0x3ad0u, 0x24u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CDestroyDistrictCommand[] = {
+    { 0x396eu, 0x1cu, "ref_or_obj" },
+    { 0x2bddu, 0x20u, "ptr" },
+};
 inline constexpr FieldSpec kFields_CDiploActionRespondCommand[] = {
     { 0x000bu, 0x20u, "ptr" },
+};
+inline constexpr FieldSpec kFields_CDiploActionSetDefenderWarGoalCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x2d8du, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CDiploActionVoteCommand[] = {
+    { 0x000bu, 0x20u, "ptr" },
+    { 0x2e90u, 0x28u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CDismantleStarbaseComponentCommand[] = {
+    { 0x3a7fu, 0x1cu, "ref_or_obj" },
+    { 0x2c8fu, 0x24u, "u32" },
+};
+inline constexpr FieldSpec kFields_CDowngradeBuildingCommand[] = {
+    { 0x396eu, 0x1cu, "ref_or_obj" },
+    { 0x2bdbu, 0x20u, "ref_or_obj" },
+    { 0x3ad0u, 0x24u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CDowngradeStarbaseCommand[] = {
+    { 0x3a7fu, 0x1cu, "ref_or_obj" },
+    { 0x2d85u, 0x20u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CEarlyFinishAgendaCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
@@ -114,6 +219,14 @@ inline constexpr FieldSpec kFields_CEnactDecisionCommand[] = {
     { 0x2ba1u, 0x20u, "ptr" },
     { 0x2cb1u, 0x30u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CEndSenateSessionCommand[] = {
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CExecuteFactionActionCommand[] = {
+    { 0x2ef6u, 0x1cu, "ref_or_obj" },
+    { 0x4072u, 0x20u, "u32" },
+};
 inline constexpr FieldSpec kFields_CFinishAgendaCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
 };
@@ -121,12 +234,58 @@ inline constexpr FieldSpec kFields_CFireLeaderCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x4087u, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CFleetBuildOrbitalStationCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x32dcu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetCancelOrdersCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x3224u, 0x28u, "ptr" },
+};
+inline constexpr FieldSpec kFields_CFleetColonizePlanetCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x2a3au, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetFlyToCoordinatesCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x006bu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetLandArmiesCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x396eu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetOrbitPlanetCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetResearchAnomaliesCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x30bfu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetSurveyDepositHolderCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x32dcu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFleetUpgradeDesignCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x2c7cu, 0x20u, "ref_or_obj" },
+    { 0x3e44u, 0x24u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFreezeResolutionCommand[] = {
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+};
 inline constexpr FieldSpec kFields_CHireLeaderCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x4087u, 0x20u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CIncreasePlanetaryAscensionTierCommand[] = {
     { 0x396eu, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CJoinCommunityCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CLeaveCommunityCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CMarketBuyResourceCommand[] = {
     { 0x2d89u, 0x38u, "u32" },
@@ -136,16 +295,31 @@ inline constexpr FieldSpec kFields_CMarketSellResourceCommand[] = {
     { 0x2d89u, 0x38u, "u32" },
     { 0x3402u, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CMergeFleetsCommand[] = {
+    { 0x3224u, 0x28u, "ptr" },
+};
 inline constexpr FieldSpec kFields_CMoveCapitalCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x396eu, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_COpposeProposedResolutionCommand[] = {
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+};
 inline constexpr FieldSpec kFields_CPauseGame[] = {
     { 0x001bu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CProposeResolutionCommand[] = {
+    { 0x00e1u, 0x20u, "ptr" },
+    { 0x2cb1u, 0x28u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CReinforceFleetCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x3b86u, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CRemoveBuildableFromQueueCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x0352u, 0x20u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CRemoveEdictCommand[] = {
     { 0x2cb1u, 0x48u, "ref_or_obj" },
@@ -153,6 +327,15 @@ inline constexpr FieldSpec kFields_CRemoveEdictCommand[] = {
 };
 inline constexpr FieldSpec kFields_CRemoveMonthlyTradeCommand[] = {
     { 0x3403u, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CRemoveSystemClaimCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x30bfu, 0x20u, "ref_or_obj" },
+    { 0x3006u, 0x24u, "u32" },
+};
+inline constexpr FieldSpec kFields_CResearchSpecialProjectCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+    { 0x2db8u, 0x20u, "u32" },
 };
 inline constexpr FieldSpec kFields_CResearchTechnologyCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
@@ -174,6 +357,10 @@ inline constexpr FieldSpec kFields_CSetCouncilAgendaCommand[] = {
     { 0x2cb1u, 0x48u, "ref_or_obj" },
     { 0x001bu, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CSetFleetGroundSupportStanceCommand[] = {
+    { 0x2c7cu, 0x1cu, "ref_or_obj" },
+    { 0x2e05u, 0x20u, "ptr" },
+};
 inline constexpr FieldSpec kFields_CSetPolicyCommand[] = {
     { 0x2cb1u, 0x30u, "ref_or_obj" },
     { 0x3184u, 0x20u, "ptr" },
@@ -182,11 +369,33 @@ inline constexpr FieldSpec kFields_CSetSituationApproachCommand[] = {
     { 0x2e21u, 0x1cu, "ref_or_obj" },
     { 0x00dcu, 0x20u, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CSupportProposedResolutionCommand[] = {
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+};
 inline constexpr FieldSpec kFields_CSwitchFleetStanceCommand[] = {
     { 0x2c7cu, 0x1cu, "ref_or_obj" },
 };
+inline constexpr FieldSpec kFields_CVetoResolutionCommand[] = {
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CWithdrawProposedResolutionCommand[] = {
+    { 0x2cb1u, 0x20u, "ref_or_obj" },
+    { 0x3dbcu, 0x1cu, "ref_or_obj" },
+};
 
 inline constexpr CommandSpec kCommands[] = {
+    {
+        "CAbstainProposedResolutionCommand", 0x3df5u, 0x032b42f8ULL, 0x00198c68ULL, 40u,
+        0x00198c5cULL, 0x00195438ULL, 0x00195278ULL, 0x00198c68ULL, 0x001958b8ULL,
+        kFields_CAbstainProposedResolutionCommand, 2u
+    },
+    {
+        "CActivateAstralActionCommand", 0x42dcu, 0x032b0698ULL, 0x001681ccULL, 48u,
+        0x001681c0ULL, 0x00163990ULL, 0x00163648ULL, 0x001681ccULL, 0x00163410ULL,
+        kFields_CActivateAstralActionCommand, 3u
+    },
     {
         "CActivateRelicCommand", 0x3d3au, 0x032afda8ULL, 0x00167408ULL, 80u,
         0x00167388ULL, 0x0015e7e0ULL, 0x0015e9a0ULL, 0x001673e8ULL, 0x0015e734ULL,
@@ -208,9 +417,39 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CAddMonthlyTradeCommand, 1u
     },
     {
+        "CAddSystemClaimCommand", 0x3ad9u, 0x032afc08ULL, 0x00167250ULL, 48u,
+        0x00167244ULL, 0x0015d5ccULL, 0x0015d870ULL, 0x00167250ULL, 0x0015d4a4ULL,
+        kFields_CAddSystemClaimCommand, 3u
+    },
+    {
+        "CAddTraitFromPoolCommand", 0x30b3u, 0x032b5eb0ULL, 0x001a7e78ULL, 80u,
+        0x001a7e18ULL, 0x001a70ccULL, 0x001a6af0ULL, 0x001a7e78ULL, 0x001a724cULL,
+        kFields_CAddTraitFromPoolCommand, 3u
+    },
+    {
+        "CArtifactActionCommand", 0x3d41u, 0x032b00e8ULL, 0x00167940ULL, 48u,
+        0x00167934ULL, 0x0015ff08ULL, 0x0015fd6cULL, 0x00167940ULL, 0x0015fb70ULL,
+        kFields_CArtifactActionCommand, 2u
+    },
+    {
+        "CAssignLeaderCommand", 0x40f8u, 0x032b5aa0ULL, 0x001a78f0ULL, 56u,
+        0x001a78e4ULL, 0x001a567cULL, 0x001a5618ULL, 0x001a78f0ULL, 0x001a5524ULL,
+        kFields_CAssignLeaderCommand, 1u
+    },
+    {
         "CAutoResearchTechnologyCommand", 0x3e86u, 0x032ace88ULL, 0x001652d0ULL, 40u,
         0x001652c4ULL, 0x0014b6dcULL, 0x0014b598ULL, 0x001652d0ULL, 0x0014b5fcULL,
         kFields_CAutoResearchTechnologyCommand, 1u
+    },
+    {
+        "CBorrowDiploWeightForResolutionCommand", 0x2b58u, 0x032b0288ULL, 0x00167bd4ULL, 64u,
+        0x00167b20ULL, 0x001610dcULL, 0x00161750ULL, 0x00167bd4ULL, 0x00160918ULL,
+        kFields_CBorrowDiploWeightForResolutionCommand, 2u
+    },
+    {
+        "CCancelResearchSpecialProjectCommand", 0x31dcu, 0x032ad028ULL, 0x001653b8ULL, 40u,
+        0x001653acULL, 0x0014c2f0ULL, 0x0014c13cULL, 0x001653b8ULL, 0x0014c3a8ULL,
+        kFields_CCancelResearchSpecialProjectCommand, 2u
     },
     {
         "CCancelResearchTechnologyCommand", 0x337du, 0x032acdb8ULL, 0x00165258ULL, 40u,
@@ -233,9 +472,24 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CCountryActivateTraditionCommand, 2u
     },
     {
+        "CCreateVassalCommand", 0x3054u, 0x032ae138ULL, 0x0016643cULL, 88u,
+        0x001663bcULL, 0x0015464cULL, 0x0015455cULL, 0x0016641cULL, 0x00154878ULL,
+        kFields_CCreateVassalCommand, 2u
+    },
+    {
         "CDecreaseGameSpeedCommand", 0x402bu, 0x0337b2a8ULL, 0x00de7b5cULL, 32u,
         0x00de7b50ULL, 0x00de715cULL, 0x00de7140ULL, 0x00de7b5cULL, 0x00de7bb4ULL,
         nullptr, 0u
+    },
+    {
+        "CDestroyBuildingCommand", 0x2ee5u, 0x032b7fc0ULL, 0x001bb27cULL, 40u,
+        0x001bb270ULL, 0x001b8c64ULL, 0x001b8b78ULL, 0x001bb27cULL, 0x001b8d68ULL,
+        kFields_CDestroyBuildingCommand, 3u
+    },
+    {
+        "CDestroyDistrictCommand", 0x2c3au, 0x032b8090ULL, 0x001bb2f4ULL, 40u,
+        0x001bb2e8ULL, 0x001b8f04ULL, 0x001b8e6cULL, 0x001bb2f4ULL, 0x001b8facULL,
+        kFields_CDestroyDistrictCommand, 2u
     },
     {
         "CDiploActionProposeCommand", 0x313au, 0x032b2d00ULL, 0x00186d20ULL, 40u,
@@ -248,6 +502,31 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CDiploActionRespondCommand, 1u
     },
     {
+        "CDiploActionSetDefenderWarGoalCommand", 0x351du, 0x032b2f70ULL, 0x00186ef8ULL, 72u,
+        0x00186ec0ULL, 0x0018580cULL, 0x00185450ULL, 0x00186ef8ULL, 0x001854b0ULL,
+        kFields_CDiploActionSetDefenderWarGoalCommand, 2u
+    },
+    {
+        "CDiploActionVoteCommand", 0x313cu, 0x032b2ea0ULL, 0x00186e28ULL, 48u,
+        0x00186e1cULL, 0x001852d8ULL, 0x00185208ULL, 0x00186e28ULL, 0x00185238ULL,
+        kFields_CDiploActionVoteCommand, 2u
+    },
+    {
+        "CDismantleStarbaseComponentCommand", 0x3ab2u, 0x032be630ULL, 0x001ee338ULL, 40u,
+        0x001ee32cULL, 0x001ecc0cULL, 0x001ecb7cULL, 0x001ee338ULL, 0x001eccb0ULL,
+        kFields_CDismantleStarbaseComponentCommand, 2u
+    },
+    {
+        "CDowngradeBuildingCommand", 0x2b53u, 0x032b7ef0ULL, 0x001bb204ULL, 40u,
+        0x001bb1f8ULL, 0x001b8970ULL, 0x001b8884ULL, 0x001bb204ULL, 0x001b8a74ULL,
+        kFields_CDowngradeBuildingCommand, 3u
+    },
+    {
+        "CDowngradeStarbaseCommand", 0x3b29u, 0x032be3c0ULL, 0x001ee104ULL, 40u,
+        0x001ee0f8ULL, 0x001ebd74ULL, 0x001ebcecULL, 0x001ee104ULL, 0x001ebf7cULL,
+        kFields_CDowngradeStarbaseCommand, 2u
+    },
+    {
         "CEarlyFinishAgendaCommand", 0x3a2cu, 0x032ad438ULL, 0x001656bcULL, 32u,
         0x001656b0ULL, 0x0014e784ULL, 0x0014e48cULL, 0x001656bcULL, 0x0014e754ULL,
         kFields_CEarlyFinishAgendaCommand, 1u
@@ -258,6 +537,16 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CEnactDecisionCommand, 2u
     },
     {
+        "CEndSenateSessionCommand", 0x3ec3u, 0x032b48a8ULL, 0x00198f78ULL, 40u,
+        0x00198f6cULL, 0x00198514ULL, 0x001981ccULL, 0x00198f78ULL, 0x001988b8ULL,
+        kFields_CEndSenateSessionCommand, 2u
+    },
+    {
+        "CExecuteFactionActionCommand", 0x33b5u, 0x032ae958ULL, 0x00164174ULL, 40u,
+        0x00164168ULL, 0x00157520ULL, 0x001574c8ULL, 0x00164174ULL, 0x0015757cULL,
+        kFields_CExecuteFactionActionCommand, 2u
+    },
+    {
         "CFinishAgendaCommand", 0x2b3fu, 0x032ad368ULL, 0x00165654ULL, 32u,
         0x00165648ULL, 0x0014e328ULL, 0x0014e184ULL, 0x00165654ULL, 0x0014e2f8ULL,
         kFields_CFinishAgendaCommand, 1u
@@ -266,6 +555,56 @@ inline constexpr CommandSpec kCommands[] = {
         "CFireLeaderCommand", 0x2ee6u, 0x032ad848ULL, 0x001658f4ULL, 40u,
         0x001658e8ULL, 0x001500fcULL, 0x0014ffa4ULL, 0x001658f4ULL, 0x001505c4ULL,
         kFields_CFireLeaderCommand, 2u
+    },
+    {
+        "CFleetBuildOrbitalStationCommand", 0x2d0fu, 0x032b98e0ULL, 0x001df3f8ULL, 56u,
+        0x001df3ecULL, 0x001c6740ULL, 0x001c6224ULL, 0x001df3f8ULL, 0x001c6594ULL,
+        kFields_CFleetBuildOrbitalStationCommand, 2u
+    },
+    {
+        "CFleetCancelOrdersCommand", 0x2edcu, 0x032b9330ULL, 0x001de430ULL, 56u,
+        0x001de3dcULL, 0x001c444cULL, 0x001c4074ULL, 0x001de430ULL, 0x001c4150ULL,
+        kFields_CFleetCancelOrdersCommand, 2u
+    },
+    {
+        "CFleetColonizePlanetCommand", 0x2d15u, 0x032b99b0ULL, 0x001df62cULL, 120u,
+        0x001df54cULL, 0x001c7954ULL, 0x001c7710ULL, 0x001df62cULL, 0x001c7820ULL,
+        kFields_CFleetColonizePlanetCommand, 2u
+    },
+    {
+        "CFleetFlyToCoordinatesCommand", 0x2c7bu, 0x032b9260ULL, 0x001df0e0ULL, 80u,
+        0x001df0d4ULL, 0x001c3bd8ULL, 0x001c390cULL, 0x001df0e0ULL, 0x001c3adcULL,
+        kFields_CFleetFlyToCoordinatesCommand, 2u
+    },
+    {
+        "CFleetLandArmiesCommand", 0x33a7u, 0x032b95a0ULL, 0x001df210ULL, 40u,
+        0x001df204ULL, 0x001c5120ULL, 0x001c4f84ULL, 0x001df210ULL, 0x001c5044ULL,
+        kFields_CFleetLandArmiesCommand, 2u
+    },
+    {
+        "CFleetOrbitPlanetCommand", 0x2d02u, 0x032b94d0ULL, 0x001df17cULL, 64u,
+        0x001df170ULL, 0x001c4dc8ULL, 0x001c49d0ULL, 0x001df17cULL, 0x001c4ca0ULL,
+        kFields_CFleetOrbitPlanetCommand, 1u
+    },
+    {
+        "CFleetResearchAnomaliesCommand", 0x3cd8u, 0x032bbca0ULL, 0x001e0d48ULL, 40u,
+        0x001e0d3cULL, 0x001dac30ULL, 0x001da748ULL, 0x001e0d48ULL, 0x001db198ULL,
+        kFields_CFleetResearchAnomaliesCommand, 2u
+    },
+    {
+        "CFleetSurveyDepositHolderCommand", 0x2ee2u, 0x032b9c20ULL, 0x001df7bcULL, 56u,
+        0x001df7b0ULL, 0x001c97a0ULL, 0x001c9260ULL, 0x001df7bcULL, 0x001c9674ULL,
+        kFields_CFleetSurveyDepositHolderCommand, 2u
+    },
+    {
+        "CFleetUpgradeDesignCommand", 0x2fc1u, 0x032b9670ULL, 0x001df288ULL, 48u,
+        0x001df27cULL, 0x001c5738ULL, 0x001c5284ULL, 0x001df288ULL, 0x001c5394ULL,
+        kFields_CFleetUpgradeDesignCommand, 3u
+    },
+    {
+        "CFreezeResolutionCommand", 0x3f13u, 0x032b47d8ULL, 0x00198f08ULL, 40u,
+        0x00198efcULL, 0x00197e68ULL, 0x00197b48ULL, 0x00198f08ULL, 0x001980e4ULL,
+        kFields_CFreezeResolutionCommand, 2u
     },
     {
         "CHireLeaderCommand", 0x40f5u, 0x032ad6a8ULL, 0x0016580cULL, 40u,
@@ -283,6 +622,16 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CIncreasePlanetaryAscensionTierCommand, 1u
     },
     {
+        "CJoinCommunityCommand", 0x3decu, 0x032b43c8ULL, 0x00198ce0ULL, 40u,
+        0x00198cd4ULL, 0x00195a98ULL, 0x001959c4ULL, 0x00198ce0ULL, 0x00195e80ULL,
+        kFields_CJoinCommunityCommand, 1u
+    },
+    {
+        "CLeaveCommunityCommand", 0x3dedu, 0x032b4498ULL, 0x00198d50ULL, 32u,
+        0x00198d44ULL, 0x00196238ULL, 0x00195f6cULL, 0x00198d50ULL, 0x0019689cULL,
+        kFields_CLeaveCommunityCommand, 1u
+    },
+    {
         "CMarketBuyResourceCommand", 0x33f7u, 0x032b69e8ULL, 0x001aef00ULL, 64u,
         0x001aeef4ULL, 0x001ab15cULL, 0x001ab1d4ULL, 0x001aef00ULL, 0x001ab35cULL,
         kFields_CMarketBuyResourceCommand, 2u
@@ -293,9 +642,19 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CMarketSellResourceCommand, 2u
     },
     {
+        "CMergeFleetsCommand", 0x3223u, 0x032ba370ULL, 0x001dfb10ULL, 64u,
+        0x001dfabcULL, 0x001ce6f8ULL, 0x001ce45cULL, 0x001dfb10ULL, 0x001cfae4ULL,
+        kFields_CMergeFleetsCommand, 1u
+    },
+    {
         "CMoveCapitalCommand", 0x379au, 0x032b09e8ULL, 0x00164b34ULL, 40u,
         0x00164b28ULL, 0x00159a00ULL, 0x00159934ULL, 0x00164b34ULL, 0x00159adcULL,
         kFields_CMoveCapitalCommand, 2u
+    },
+    {
+        "COpposeProposedResolutionCommand", 0x3dfbu, 0x032b4228ULL, 0x00198bf0ULL, 40u,
+        0x00198be4ULL, 0x00194cdcULL, 0x00194b1cULL, 0x00198bf0ULL, 0x0019515cULL,
+        kFields_COpposeProposedResolutionCommand, 2u
     },
     {
         "CPauseGame", 0x4030u, 0x0337afc0ULL, 0x00de7d8cULL, 80u,
@@ -303,9 +662,19 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CPauseGame, 1u
     },
     {
+        "CProposeResolutionCommand", 0x3dc3u, 0x032b3d40ULL, 0x00198940ULL, 56u,
+        0x00198934ULL, 0x001920acULL, 0x00191df8ULL, 0x00198940ULL, 0x001928ccULL,
+        kFields_CProposeResolutionCommand, 2u
+    },
+    {
         "CReinforceFleetCommand", 0x3b8au, 0x032bb3b0ULL, 0x001e03b0ULL, 40u,
         0x001e03a4ULL, 0x001d741cULL, 0x001d7b74ULL, 0x001e03b0ULL, 0x001d7ee0ULL,
         kFields_CReinforceFleetCommand, 2u
+    },
+    {
+        "CRemoveBuildableFromQueueCommand", 0x3e36u, 0x03380458ULL, 0x00e8e848ULL, 40u,
+        0x00e8e8acULL, 0x00e8c384ULL, 0x00e8c2e8ULL, 0x00e8e848ULL, 0x00e8c230ULL,
+        kFields_CRemoveBuildableFromQueueCommand, 2u
     },
     {
         "CRemoveEdictCommand", 0x3665u, 0x032add28ULL, 0x00165f24ULL, 80u,
@@ -316,6 +685,16 @@ inline constexpr CommandSpec kCommands[] = {
         "CRemoveMonthlyTradeCommand", 0x33ffu, 0x032b6c58ULL, 0x001af0acULL, 80u,
         0x001af0a0ULL, 0x001ac318ULL, 0x001ac320ULL, 0x001af0acULL, 0x001ac2c4ULL,
         kFields_CRemoveMonthlyTradeCommand, 1u
+    },
+    {
+        "CRemoveSystemClaimCommand", 0x3adau, 0x032afcd8ULL, 0x001672c8ULL, 40u,
+        0x001672bcULL, 0x0015dcd4ULL, 0x0015e130ULL, 0x001672c8ULL, 0x0015dc30ULL,
+        kFields_CRemoveSystemClaimCommand, 3u
+    },
+    {
+        "CResearchSpecialProjectCommand", 0x2dbcu, 0x032acf58ULL, 0x00165340ULL, 48u,
+        0x00165334ULL, 0x0014c004ULL, 0x0014b824ULL, 0x00165340ULL, 0x0014beecULL,
+        kFields_CResearchSpecialProjectCommand, 2u
     },
     {
         "CResearchTechnologyCommand", 0x2d35u, 0x032acce8ULL, 0x001651e0ULL, 40u,
@@ -338,6 +717,11 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CSetCouncilAgendaCommand, 2u
     },
     {
+        "CSetFleetGroundSupportStanceCommand", 0x2e09u, 0x032b9dc0ULL, 0x001df8c0ULL, 40u,
+        0x001df8b4ULL, 0x001ca39cULL, 0x001ca2e8ULL, 0x001df8c0ULL, 0x001ca454ULL,
+        kFields_CSetFleetGroundSupportStanceCommand, 2u
+    },
+    {
         "CSetPolicyCommand", 0x2f7fu, 0x032adec8ULL, 0x0016621cULL, 56u,
         0x00166210ULL, 0x001530a4ULL, 0x00153048ULL, 0x0016621cULL, 0x00153198ULL,
         kFields_CSetPolicyCommand, 2u
@@ -348,9 +732,24 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CSetSituationApproachCommand, 2u
     },
     {
+        "CSupportProposedResolutionCommand", 0x3de9u, 0x032b4158ULL, 0x00198b78ULL, 40u,
+        0x00198b6cULL, 0x00194580ULL, 0x001943c0ULL, 0x00198b78ULL, 0x00194a00ULL,
+        kFields_CSupportProposedResolutionCommand, 2u
+    },
+    {
         "CSwitchFleetStanceCommand", 0x329bu, 0x032ba5e0ULL, 0x001dfca8ULL, 40u,
         0x001dfc9cULL, 0x001d0f28ULL, 0x001d0ed0ULL, 0x001dfca8ULL, 0x001d0fe0ULL,
         kFields_CSwitchFleetStanceCommand, 1u
+    },
+    {
+        "CVetoResolutionCommand", 0x3dfau, 0x032b4568ULL, 0x00198db8ULL, 40u,
+        0x00198dacULL, 0x00196ce8ULL, 0x00196b28ULL, 0x00198db8ULL, 0x0019717cULL,
+        kFields_CVetoResolutionCommand, 2u
+    },
+    {
+        "CWithdrawProposedResolutionCommand", 0x3e00u, 0x032b4708ULL, 0x00198e98ULL, 40u,
+        0x00198e8cULL, 0x00197944ULL, 0x0019789cULL, 0x00198e98ULL, 0x00197a60ULL,
+        kFields_CWithdrawProposedResolutionCommand, 2u
     },
 };
 

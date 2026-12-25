@@ -439,6 +439,110 @@ def evaluate_ascension_perk_eligibility(perk_meta: Dict[str, Any], empire: Any) 
     return len(dedup) == 0, dedup[:3]
 
 
+_HIGH_RISK_EVENT_KEYWORDS = (
+    "kill_leader",
+    "declare_war",
+    "destroy_colony",
+    "set_country_type",
+    "crisis",
+    "end_of_the_cycle",
+    "delete_fleet",
+    "remove_planet",
+)
+_MEDIUM_RISK_EVENT_KEYWORDS = (
+    "create_fleet",
+    "kill_pop",
+    "add_modifier",
+    "begin_event_chain",
+    "spawn_system",
+)
+
+
+def assess_event_risk(event_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Classify an event's risk tier for hard-pause & approval gating.
+
+    Returns ``{risk_tier, flags, requires_approval, summary}``. Unknown or
+    unfound (e.g. modded) events are conservatively treated as ``high`` risk.
+    """
+    info = event_info if isinstance(event_info, dict) else {}
+    flags: List[str] = []
+
+    found = info.get("found")
+    if found is False:
+        flags.append("unknown_event")
+        return {
+            "risk_tier": "high",
+            "flags": flags,
+            "requires_approval": True,
+            "summary": "未知或未在本地脚本中定位的事件（可能来自模组），需人工确认",
+        }
+
+    # Build normalized haystack across event metadata and all options.
+    parts: List[str] = [
+        str(info.get("event_id") or info.get("event_key") or ""),
+        str(info.get("title") or ""),
+        str(info.get("desc") or ""),
+        " ".join(str(x) for x in (info.get("immediate_followups") or [])),
+    ]
+    for opt in info.get("options") or []:
+        if not isinstance(opt, dict):
+            continue
+        parts.append(str(opt.get("key") or ""))
+        parts.append(str(opt.get("label") or ""))
+        parts.append(str(opt.get("script_preview") or ""))
+        parts.append(str(opt.get("tooltip") or ""))
+        parts.append(" ".join(str(x) for x in (opt.get("risks") or [])))
+        parts.append(" ".join(str(x) for x in (opt.get("followups") or [])))
+    haystack = " ".join(parts).lower()
+
+    high_hits = [kw for kw in _HIGH_RISK_EVENT_KEYWORDS if kw in haystack]
+    med_hits = [kw for kw in _MEDIUM_RISK_EVENT_KEYWORDS if kw in haystack]
+    flags.extend(high_hits)
+    for kw in med_hits:
+        if kw not in flags:
+            flags.append(kw)
+
+    if high_hits:
+        return {
+            "risk_tier": "high",
+            "flags": flags,
+            "requires_approval": True,
+            "summary": f"高风险事件，涉及不可逆/重大效果：{', '.join(high_hits)}",
+        }
+    if med_hits:
+        return {
+            "risk_tier": "medium",
+            "flags": flags,
+            "requires_approval": False,
+            "summary": f"中等风险事件，包含效果：{', '.join(med_hits)}",
+        }
+    return {
+        "risk_tier": "low",
+        "flags": flags,
+        "requires_approval": False,
+        "summary": "低风险常规事件",
+    }
+
+
+def evaluate_decision_eligibility(decision_meta: Dict[str, Any], empire: Any) -> tuple[bool, List[str]]:
+    """Conservative country-level eligibility check for planetary decisions."""
+    reasons: List[str] = []
+    ok_p, r_p = _eval_trigger_dict(decision_meta.get("potential"), empire, is_potential=True)
+    if not ok_p:
+        reasons.extend(r_p)
+    ok_a, r_a = _eval_trigger_dict(decision_meta.get("allow"), empire, is_potential=False)
+    if not ok_a:
+        reasons.extend(r_a)
+    stockpiles = getattr(empire, "stockpiles", {}) or {}
+    income = getattr(empire, "monthly_income", {}) or getattr(empire, "monthly_balance", {}) or {}
+    for rk in (decision_meta.get("cost") or {}):
+        if rk in _STRATEGIC_RESOURCES:
+            if float(stockpiles.get(rk, 0.0) or 0.0) <= 0.0 and float(income.get(rk, 0.0) or 0.0) <= 0.0:
+                reasons.append(f"缺乏战略资源 {rk}")
+    dedup = list(dict.fromkeys(reasons))
+    return len(dedup) == 0, dedup[:3]
+
+
 class LocalGameKnowledge:
     """Lazy, read-only index over the installed Stellaris ``common/`` and ``events/``."""
 
@@ -459,6 +563,10 @@ class LocalGameKnowledge:
         self._asc_perks: Optional[Dict[str, Dict[str, Any]]] = None
         self._relics: Optional[Dict[str, Dict[str, Any]]] = None
         self._decisions: Optional[Dict[str, Dict[str, Any]]] = None
+        self._resolutions: Optional[Dict[str, Dict[str, Any]]] = None
+        self._war_goals: Optional[Dict[str, Dict[str, Any]]] = None
+        self._buildings: Optional[Dict[str, Dict[str, Any]]] = None
+        self._districts: Optional[Dict[str, Dict[str, Any]]] = None
         self._event_cache: Dict[str, Dict[str, Any]] = {}
         self._disk_loaded = False
 
@@ -476,6 +584,10 @@ class LocalGameKnowledge:
         self._asc_perks = None
         self._relics = None
         self._decisions = None
+        self._resolutions = None
+        self._war_goals = None
+        self._buildings = None
+        self._districts = None
         self._event_cache.clear()
         self._disk_loaded = False
 
@@ -494,6 +606,10 @@ class LocalGameKnowledge:
             "ascension_perks",
             "relics",
             "decisions",
+            "resolutions",
+            "war_goals",
+            "buildings",
+            "districts",
         ):
             d = self.game_dir / "common" / sub
             if not d.is_dir():
@@ -507,9 +623,9 @@ class LocalGameKnowledge:
                 except OSError:
                     pass
         sig = hashlib.sha1(
-            f"v4|{self.game_dir.resolve()}|{self.language}|{file_count}|{max_mtime}".encode("utf-8")
+            f"v5|{self.game_dir.resolve()}|{self.language}|{file_count}|{max_mtime}".encode("utf-8")
         ).hexdigest()[:16]
-        return _KB_CACHE_DIR / f"kb_v4_{sig}.json"
+        return _KB_CACHE_DIR / f"kb_v5_{sig}.json"
 
     def _ensure_disk_cache_loaded(self) -> None:
         if self._disk_loaded:
@@ -531,6 +647,10 @@ class LocalGameKnowledge:
                     ("_asc_perks", "ascension_perks"),
                     ("_relics", "relics"),
                     ("_decisions", "decisions"),
+                    ("_resolutions", "resolutions"),
+                    ("_war_goals", "war_goals"),
+                    ("_buildings", "buildings"),
+                    ("_districts", "districts"),
                 ):
                     if isinstance(data.get(key), dict):
                         setattr(self, attr, data[key])
@@ -550,6 +670,10 @@ class LocalGameKnowledge:
                 self._asc_perks,
                 self._relics,
                 self._decisions,
+                self._resolutions,
+                self._war_goals,
+                self._buildings,
+                self._districts,
             )
         ):
             return
@@ -571,6 +695,10 @@ class LocalGameKnowledge:
                         "ascension_perks": self._asc_perks,
                         "relics": self._relics,
                         "decisions": self._decisions,
+                        "resolutions": self._resolutions,
+                        "war_goals": self._war_goals,
+                        "buildings": self._buildings,
+                        "districts": self._districts,
                     },
                     ensure_ascii=False,
                 ),
@@ -610,7 +738,7 @@ class LocalGameKnowledge:
             for policy_key, pblk in blk.entries:
                 if not policy_key or not isinstance(pblk, ClausewitzBlock):
                     continue
-                if policy_key.startswith("@"):
+                if policy_key.startswith("@") or policy_key == "inline_script":
                     continue
                 options: List[Dict[str, Any]] = []
                 for opt in pblk.get_all("option"):
@@ -728,7 +856,7 @@ class LocalGameKnowledge:
             if blk is None:
                 continue
             for tech_key, tblk in blk.entries:
-                if not tech_key or not isinstance(tblk, ClausewitzBlock) or tech_key.startswith("@"):
+                if not tech_key or not isinstance(tblk, ClausewitzBlock) or tech_key.startswith("@") or tech_key == "inline_script":
                     continue
                 prereq_blk = tblk.get_block("prerequisites")
                 prereqs = [v for _, v in prereq_blk.entries if isinstance(v, str)] if prereq_blk else []
@@ -839,7 +967,7 @@ class LocalGameKnowledge:
             if blk is None:
                 continue
             for key, tblk in blk.entries:
-                if not key or not isinstance(tblk, ClausewitzBlock) or key.startswith("@"):
+                if not key or not isinstance(tblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
                     continue
                 mod_blk = tblk.get_block("modifier")
                 modifiers = {k: v for k, v in mod_blk.entries if k and isinstance(v, str)} if mod_blk else {}
@@ -955,6 +1083,156 @@ class LocalGameKnowledge:
         self._decisions = result
         self._save_disk_cache()
         return result
+
+    def resolutions(self) -> Dict[str, Dict[str, Any]]:
+        """Index Stellaris 4.x ``common/resolutions/*.txt`` read-only."""
+        self._ensure_disk_cache_loaded()
+        if self._resolutions is not None:
+            return self._resolutions
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._resolutions = result
+            return result
+        folder = self.game_dir / "common" / "resolutions"
+        if not folder.is_dir():
+            self._resolutions = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, rblk in blk.entries:
+                if not key or not isinstance(rblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script" or key == "any":
+                    continue
+                res_blk = rblk.get_block("resources")
+                cb = res_blk.get_block("cost") if res_blk else None
+                cost = {k: v for k, v in cb.entries if k and isinstance(v, str)} if cb else {}
+                pot_blk = rblk.get_block("potential")
+                allow_blk = rblk.get_block("allow")
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "cost": cost,
+                    "target": rblk.scalar("target") == "yes",
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "allow": allow_blk.as_dict() if allow_blk else {},
+                    "source": path.name,
+                }
+        self._resolutions = result
+        self._save_disk_cache()
+        return result
+
+    def war_goals(self) -> Dict[str, Dict[str, Any]]:
+        """Index Stellaris 4.x ``common/war_goals/*.txt`` read-only."""
+        self._ensure_disk_cache_loaded()
+        if self._war_goals is not None:
+            return self._war_goals
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._war_goals = result
+            return result
+        folder = self.game_dir / "common" / "war_goals"
+        if not folder.is_dir():
+            self._war_goals = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, wblk in blk.entries:
+                if not key or not isinstance(wblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(f"war_goal_{key}", self._loc_text(key, key)),
+                    "casus_belli": wblk.scalar("casus_belli") or "",
+                    "set_defender_wargoal": wblk.scalar("set_defender_wargoal") or "",
+                    "source": path.name,
+                }
+        self._war_goals = result
+        self._save_disk_cache()
+        return result
+
+    def buildings(self) -> Dict[str, Dict[str, Any]]:
+        """Index Stellaris 4.x ``common/buildings/*.txt`` read-only."""
+        self._ensure_disk_cache_loaded()
+        if self._buildings is not None:
+            return self._buildings
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._buildings = result
+            return result
+        folder = self.game_dir / "common" / "buildings"
+        if not folder.is_dir():
+            self._buildings = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, bblk in blk.entries:
+                if not key or not isinstance(bblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                res_blk = bblk.get_block("resources")
+                cb = res_blk.get_block("cost") if res_blk else None
+                cost = {k: v for k, v in cb.entries if k and isinstance(v, str)} if cb else {}
+                up_blk = bblk.get_block("upgrades")
+                upgrades = [v for _, v in up_blk.entries if isinstance(v, str)] if up_blk else []
+                prereq_blk = bblk.get_block("prerequisites")
+                prereqs = [v for _, v in prereq_blk.entries if isinstance(v, str)] if prereq_blk else []
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "category": bblk.scalar("category") or "",
+                    "base_buildtime": bblk.scalar("base_buildtime") or "",
+                    "cost": cost,
+                    "upgrades": upgrades,
+                    "prerequisites": prereqs,
+                    "source": path.name,
+                }
+        self._buildings = result
+        self._save_disk_cache()
+        return result
+
+    def districts(self) -> Dict[str, Dict[str, Any]]:
+        """Index Stellaris 4.x ``common/districts/*.txt`` read-only."""
+        self._ensure_disk_cache_loaded()
+        if self._districts is not None:
+            return self._districts
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._districts = result
+            return result
+        folder = self.game_dir / "common" / "districts"
+        if not folder.is_dir():
+            self._districts = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, dblk in blk.entries:
+                if not key or not isinstance(dblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                res_blk = dblk.get_block("resources")
+                cb = res_blk.get_block("cost") if res_blk else None
+                cost = {k: v for k, v in cb.entries if k and isinstance(v, str)} if cb else {}
+                zs_blk = dblk.get_block("zone_slots")
+                zone_slots = [v for _, v in zs_blk.entries if isinstance(v, str)] if zs_blk else []
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "base_buildtime": dblk.scalar("base_buildtime") or "",
+                    "cost": cost,
+                    "zone_slots": zone_slots,
+                    "source": path.name,
+                }
+        self._districts = result
+        self._save_disk_cache()
+        return result
+
+    def assess_event_risk(self, event_info: Dict[str, Any]) -> Dict[str, Any]:
+        return assess_event_risk(event_info)
 
     def lookup_event(self, event_id: str) -> Dict[str, Any]:
         """Locate and summarize a Clausewitz event by exact ID (e.g. ``anomaly.1``)."""

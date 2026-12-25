@@ -3,6 +3,71 @@
   "arm64_slice_size": "0x36b3538",
   "binary": "/Users/yuyuetao/Library/Application Support/Steam/steamapps/common/Stellaris/stellaris.app/Contents/MacOS/stellaris",
   "commands": {
+    "CAbstainProposedResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674344,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CAbstainProposedResolutionCommand",
+      "slot_clone": 1674344,
+      "slot_dtor_del": 1674332,
+      "slot_execute": 1659512,
+      "slot_get_type": 1674336,
+      "slot_is_valid": 1659960,
+      "slot_write_members": 1661112,
+      "token": 15861,
+      "vtable_rva": 53166840
+    },
+    "CActivateAstralActionCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1475020,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 44,
+          "offset_hex": "0x2c",
+          "token": 11804,
+          "token_hex": "0x2e1c"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 17114,
+          "token_hex": "0x42da"
+        }
+      ],
+      "name": "CActivateAstralActionCommand",
+      "slot_clone": 1475020,
+      "slot_dtor_del": 1475008,
+      "slot_execute": 1455688,
+      "slot_get_type": 1475012,
+      "slot_is_valid": 1456528,
+      "slot_write_members": 1455120,
+      "token": 17116,
+      "vtable_rva": 53151384
+    },
     "CActivateRelicCommand": {
       "alloc_size": 80,
       "factory_rva": 1471496,
@@ -119,6 +184,129 @@
       "token": 13310,
       "vtable_rva": 53177224
     },
+    "CAddSystemClaimCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1471056,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 12479,
+          "token_hex": "0x30bf"
+        },
+        {
+          "kind": "u32",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 12294,
+          "token_hex": "0x3006"
+        }
+      ],
+      "name": "CAddSystemClaimCommand",
+      "slot_clone": 1471056,
+      "slot_dtor_del": 1471044,
+      "slot_execute": 1431664,
+      "slot_get_type": 1471048,
+      "slot_is_valid": 1430988,
+      "slot_write_members": 1430692,
+      "token": 15065,
+      "vtable_rva": 53148680
+    },
+    "CAddTraitFromPoolCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1736312,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 16519,
+          "token_hex": "0x4087"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11330,
+          "token_hex": "0x2c42"
+        }
+      ],
+      "name": "CAddTraitFromPoolCommand",
+      "slot_clone": 1736312,
+      "slot_dtor_del": 1736216,
+      "slot_execute": 1731312,
+      "slot_get_type": 1736304,
+      "slot_is_valid": 1732812,
+      "slot_write_members": 1733196,
+      "token": 12467,
+      "vtable_rva": 53173936
+    },
+    "CArtifactActionCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1472832,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 15671,
+          "token_hex": "0x3d37"
+        }
+      ],
+      "name": "CArtifactActionCommand",
+      "slot_clone": 1472832,
+      "slot_dtor_del": 1472820,
+      "slot_execute": 1441132,
+      "slot_get_type": 1472824,
+      "slot_is_valid": 1441544,
+      "slot_write_members": 1440624,
+      "token": 15681,
+      "vtable_rva": 53149928
+    },
+    "CAssignLeaderCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1734896,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 16519,
+          "token_hex": "0x4087"
+        }
+      ],
+      "name": "CAssignLeaderCommand",
+      "slot_clone": 1734896,
+      "slot_dtor_del": 1734884,
+      "slot_execute": 1725976,
+      "slot_get_type": 1734888,
+      "slot_is_valid": 1726076,
+      "slot_write_members": 1725732,
+      "token": 16632,
+      "vtable_rva": 53172896
+    },
     "CAutoResearchTechnologyCommand": {
       "alloc_size": 40,
       "factory_rva": 1462992,
@@ -140,6 +328,64 @@
       "slot_write_members": 1357308,
       "token": 16006,
       "vtable_rva": 53137032
+    },
+    "CBorrowDiploWeightForResolutionCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1473492,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CBorrowDiploWeightForResolutionCommand",
+      "slot_clone": 1473492,
+      "slot_dtor_del": 1473312,
+      "slot_execute": 1447760,
+      "slot_get_type": 1473484,
+      "slot_is_valid": 1446108,
+      "slot_write_members": 1444120,
+      "token": 11096,
+      "vtable_rva": 53150344
+    },
+    "CCancelResearchSpecialProjectCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1463224,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "u32",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11704,
+          "token_hex": "0x2db8"
+        }
+      ],
+      "name": "CCancelResearchSpecialProjectCommand",
+      "slot_clone": 1463224,
+      "slot_dtor_del": 1463212,
+      "slot_execute": 1360188,
+      "slot_get_type": 1463216,
+      "slot_is_valid": 1360624,
+      "slot_write_members": 1360808,
+      "token": 12764,
+      "vtable_rva": 53137448
     },
     "CCancelResearchTechnologyCommand": {
       "alloc_size": 40,
@@ -264,6 +510,35 @@
       "token": 14345,
       "vtable_rva": 53147016
     },
+    "CCreateVassalCommand": {
+      "alloc_size": 88,
+      "factory_rva": 1467452,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 11125,
+          "token_hex": "0x2b75"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 27,
+          "token_hex": "0x001b"
+        }
+      ],
+      "name": "CCreateVassalCommand",
+      "slot_clone": 1467420,
+      "slot_dtor_del": 1467324,
+      "slot_execute": 1394012,
+      "slot_get_type": 1467412,
+      "slot_is_valid": 1394252,
+      "slot_write_members": 1394808,
+      "token": 12372,
+      "vtable_rva": 53141816
+    },
     "CDecreaseGameSpeedCommand": {
       "alloc_size": 32,
       "factory_rva": 14580572,
@@ -277,6 +552,71 @@
       "slot_write_members": 14580660,
       "token": 16427,
       "vtable_rva": 53981864
+    },
+    "CDestroyBuildingCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1815164,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14702,
+          "token_hex": "0x396e"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11227,
+          "token_hex": "0x2bdb"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 15056,
+          "token_hex": "0x3ad0"
+        }
+      ],
+      "name": "CDestroyBuildingCommand",
+      "slot_clone": 1815164,
+      "slot_dtor_del": 1815152,
+      "slot_execute": 1805176,
+      "slot_get_type": 1815156,
+      "slot_is_valid": 1805412,
+      "slot_write_members": 1805672,
+      "token": 12005,
+      "vtable_rva": 53182400
+    },
+    "CDestroyDistrictCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1815284,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14702,
+          "token_hex": "0x396e"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11229,
+          "token_hex": "0x2bdd"
+        }
+      ],
+      "name": "CDestroyDistrictCommand",
+      "slot_clone": 1815284,
+      "slot_dtor_del": 1815272,
+      "slot_execute": 1805932,
+      "slot_get_type": 1815276,
+      "slot_is_valid": 1806084,
+      "slot_write_members": 1806252,
+      "token": 11322,
+      "vtable_rva": 53182608
     },
     "CDiploActionProposeCommand": {
       "alloc_size": 40,
@@ -313,6 +653,158 @@
       "slot_write_members": 1593320,
       "token": 12603,
       "vtable_rva": 53161424
+    },
+    "CDiploActionSetDefenderWarGoalCommand": {
+      "alloc_size": 72,
+      "factory_rva": 1601272,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11661,
+          "token_hex": "0x2d8d"
+        }
+      ],
+      "name": "CDiploActionSetDefenderWarGoalCommand",
+      "slot_clone": 1601272,
+      "slot_dtor_del": 1601216,
+      "slot_execute": 1594448,
+      "slot_get_type": 1601264,
+      "slot_is_valid": 1595404,
+      "slot_write_members": 1594544,
+      "token": 13597,
+      "vtable_rva": 53161840
+    },
+    "CDiploActionVoteCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1601064,
+      "fields": [
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11,
+          "token_hex": "0x000b"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11920,
+          "token_hex": "0x2e90"
+        }
+      ],
+      "name": "CDiploActionVoteCommand",
+      "slot_clone": 1601064,
+      "slot_dtor_del": 1601052,
+      "slot_execute": 1593864,
+      "slot_get_type": 1601056,
+      "slot_is_valid": 1594072,
+      "slot_write_members": 1593912,
+      "token": 12604,
+      "vtable_rva": 53161632
+    },
+    "CDismantleStarbaseComponentCommand": {
+      "alloc_size": 40,
+      "factory_rva": 2024248,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14975,
+          "token_hex": "0x3a7f"
+        },
+        {
+          "kind": "u32",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 11407,
+          "token_hex": "0x2c8f"
+        }
+      ],
+      "name": "CDismantleStarbaseComponentCommand",
+      "slot_clone": 2024248,
+      "slot_dtor_del": 2024236,
+      "slot_execute": 2018172,
+      "slot_get_type": 2024240,
+      "slot_is_valid": 2018316,
+      "slot_write_members": 2018480,
+      "token": 15026,
+      "vtable_rva": 53208624
+    },
+    "CDowngradeBuildingCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1815044,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14702,
+          "token_hex": "0x396e"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11227,
+          "token_hex": "0x2bdb"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 15056,
+          "token_hex": "0x3ad0"
+        }
+      ],
+      "name": "CDowngradeBuildingCommand",
+      "slot_clone": 1815044,
+      "slot_dtor_del": 1815032,
+      "slot_execute": 1804420,
+      "slot_get_type": 1815036,
+      "slot_is_valid": 1804656,
+      "slot_write_members": 1804916,
+      "token": 11091,
+      "vtable_rva": 53182192
+    },
+    "CDowngradeStarbaseCommand": {
+      "alloc_size": 40,
+      "factory_rva": 2023684,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14975,
+          "token_hex": "0x3a7f"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11653,
+          "token_hex": "0x2d85"
+        }
+      ],
+      "name": "CDowngradeStarbaseCommand",
+      "slot_clone": 2023684,
+      "slot_dtor_del": 2023672,
+      "slot_execute": 2014444,
+      "slot_get_type": 2023676,
+      "slot_is_valid": 2014580,
+      "slot_write_members": 2015100,
+      "token": 15145,
+      "vtable_rva": 53208000
     },
     "CEarlyFinishAgendaCommand": {
       "alloc_size": 32,
@@ -365,6 +857,64 @@
       "token": 11176,
       "vtable_rva": 53180112
     },
+    "CEndSenateSessionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1675128,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        }
+      ],
+      "name": "CEndSenateSessionCommand",
+      "slot_clone": 1675128,
+      "slot_dtor_del": 1675116,
+      "slot_execute": 1671628,
+      "slot_get_type": 1675120,
+      "slot_is_valid": 1672468,
+      "slot_write_members": 1673400,
+      "token": 16067,
+      "vtable_rva": 53168296
+    },
+    "CExecuteFactionActionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1458548,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 12022,
+          "token_hex": "0x2ef6"
+        },
+        {
+          "kind": "u32",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 16498,
+          "token_hex": "0x4072"
+        }
+      ],
+      "name": "CExecuteFactionActionCommand",
+      "slot_clone": 1458548,
+      "slot_dtor_del": 1458536,
+      "slot_execute": 1406152,
+      "slot_get_type": 1458540,
+      "slot_is_valid": 1406240,
+      "slot_write_members": 1406332,
+      "token": 13237,
+      "vtable_rva": 53143896
+    },
     "CFinishAgendaCommand": {
       "alloc_size": 32,
       "factory_rva": 1463892,
@@ -415,6 +965,296 @@
       "slot_write_members": 1377732,
       "token": 12006,
       "vtable_rva": 53139528
+    },
+    "CFleetBuildOrbitalStationCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1963000,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13020,
+          "token_hex": "0x32dc"
+        }
+      ],
+      "name": "CFleetBuildOrbitalStationCommand",
+      "slot_clone": 1963000,
+      "slot_dtor_del": 1962988,
+      "slot_execute": 1860132,
+      "slot_get_type": 1962992,
+      "slot_is_valid": 1861440,
+      "slot_write_members": 1861012,
+      "token": 11535,
+      "vtable_rva": 53188832
+    },
+    "CFleetCancelOrdersCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1958960,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 12836,
+          "token_hex": "0x3224"
+        }
+      ],
+      "name": "CFleetCancelOrdersCommand",
+      "slot_clone": 1958960,
+      "slot_dtor_del": 1958876,
+      "slot_execute": 1851508,
+      "slot_get_type": 1958952,
+      "slot_is_valid": 1852492,
+      "slot_write_members": 1851728,
+      "token": 11996,
+      "vtable_rva": 53187376
+    },
+    "CFleetColonizePlanetCommand": {
+      "alloc_size": 120,
+      "factory_rva": 1963564,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 10810,
+          "token_hex": "0x2a3a"
+        }
+      ],
+      "name": "CFleetColonizePlanetCommand",
+      "slot_clone": 1963564,
+      "slot_dtor_del": 1963340,
+      "slot_execute": 1865488,
+      "slot_get_type": 1963556,
+      "slot_is_valid": 1866068,
+      "slot_write_members": 1865760,
+      "token": 11541,
+      "vtable_rva": 53189040
+    },
+    "CFleetFlyToCoordinatesCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1962208,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 107,
+          "token_hex": "0x006b"
+        }
+      ],
+      "name": "CFleetFlyToCoordinatesCommand",
+      "slot_clone": 1962208,
+      "slot_dtor_del": 1962196,
+      "slot_execute": 1849612,
+      "slot_get_type": 1962200,
+      "slot_is_valid": 1850328,
+      "slot_write_members": 1850076,
+      "token": 11387,
+      "vtable_rva": 53187168
+    },
+    "CFleetLandArmiesCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1962512,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 14702,
+          "token_hex": "0x396e"
+        }
+      ],
+      "name": "CFleetLandArmiesCommand",
+      "slot_clone": 1962512,
+      "slot_dtor_del": 1962500,
+      "slot_execute": 1855364,
+      "slot_get_type": 1962504,
+      "slot_is_valid": 1855776,
+      "slot_write_members": 1855556,
+      "token": 13223,
+      "vtable_rva": 53188000
+    },
+    "CFleetOrbitPlanetCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1962364,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        }
+      ],
+      "name": "CFleetOrbitPlanetCommand",
+      "slot_clone": 1962364,
+      "slot_dtor_del": 1962352,
+      "slot_execute": 1853904,
+      "slot_get_type": 1962356,
+      "slot_is_valid": 1854920,
+      "slot_write_members": 1854624,
+      "token": 11522,
+      "vtable_rva": 53187792
+    },
+    "CFleetResearchAnomaliesCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1969480,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 12479,
+          "token_hex": "0x30bf"
+        }
+      ],
+      "name": "CFleetResearchAnomaliesCommand",
+      "slot_clone": 1969480,
+      "slot_dtor_del": 1969468,
+      "slot_execute": 1943368,
+      "slot_get_type": 1969472,
+      "slot_is_valid": 1944624,
+      "slot_write_members": 1946008,
+      "token": 15576,
+      "vtable_rva": 53197984
+    },
+    "CFleetSurveyDepositHolderCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1963964,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13020,
+          "token_hex": "0x32dc"
+        }
+      ],
+      "name": "CFleetSurveyDepositHolderCommand",
+      "slot_clone": 1963964,
+      "slot_dtor_del": 1963952,
+      "slot_execute": 1872480,
+      "slot_get_type": 1963956,
+      "slot_is_valid": 1873824,
+      "slot_write_members": 1873524,
+      "token": 12002,
+      "vtable_rva": 53189664
+    },
+    "CFleetUpgradeDesignCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1962632,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 15940,
+          "token_hex": "0x3e44"
+        }
+      ],
+      "name": "CFleetUpgradeDesignCommand",
+      "slot_clone": 1962632,
+      "slot_dtor_del": 1962620,
+      "slot_execute": 1856132,
+      "slot_get_type": 1962624,
+      "slot_is_valid": 1857336,
+      "slot_write_members": 1856404,
+      "token": 12225,
+      "vtable_rva": 53188208
+    },
+    "CFreezeResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1675016,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        }
+      ],
+      "name": "CFreezeResolutionCommand",
+      "slot_clone": 1675016,
+      "slot_dtor_del": 1675004,
+      "slot_execute": 1669960,
+      "slot_get_type": 1675008,
+      "slot_is_valid": 1670760,
+      "slot_write_members": 1671396,
+      "token": 16147,
+      "vtable_rva": 53168088
     },
     "CHireLeaderCommand": {
       "alloc_size": 40,
@@ -481,6 +1321,50 @@
       "token": 16891,
       "vtable_rva": 53183856
     },
+    "CJoinCommunityCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674464,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CJoinCommunityCommand",
+      "slot_clone": 1674464,
+      "slot_dtor_del": 1674452,
+      "slot_execute": 1661380,
+      "slot_get_type": 1674456,
+      "slot_is_valid": 1661592,
+      "slot_write_members": 1662592,
+      "token": 15852,
+      "vtable_rva": 53167048
+    },
+    "CLeaveCommunityCommand": {
+      "alloc_size": 32,
+      "factory_rva": 1674576,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CLeaveCommunityCommand",
+      "slot_clone": 1674576,
+      "slot_dtor_del": 1674564,
+      "slot_execute": 1662828,
+      "slot_get_type": 1674568,
+      "slot_is_valid": 1663544,
+      "slot_write_members": 1665180,
+      "token": 15853,
+      "vtable_rva": 53167256
+    },
     "CMarketBuyResourceCommand": {
       "alloc_size": 64,
       "factory_rva": 1765120,
@@ -539,6 +1423,28 @@
       "token": 13304,
       "vtable_rva": 53177016
     },
+    "CMergeFleetsCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1964816,
+      "fields": [
+        {
+          "kind": "ptr",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 12836,
+          "token_hex": "0x3224"
+        }
+      ],
+      "name": "CMergeFleetsCommand",
+      "slot_clone": 1964816,
+      "slot_dtor_del": 1964732,
+      "slot_execute": 1893468,
+      "slot_get_type": 1964808,
+      "slot_is_valid": 1894136,
+      "slot_write_members": 1899236,
+      "token": 12835,
+      "vtable_rva": 53191536
+    },
     "CMoveCapitalCommand": {
       "alloc_size": 40,
       "factory_rva": 1461044,
@@ -568,6 +1474,35 @@
       "token": 14234,
       "vtable_rva": 53152232
     },
+    "COpposeProposedResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674224,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "COpposeProposedResolutionCommand",
+      "slot_clone": 1674224,
+      "slot_dtor_del": 1674212,
+      "slot_execute": 1657628,
+      "slot_get_type": 1674216,
+      "slot_is_valid": 1658076,
+      "slot_write_members": 1659228,
+      "token": 15867,
+      "vtable_rva": 53166632
+    },
     "CPauseGame": {
       "alloc_size": 80,
       "factory_rva": 14581132,
@@ -589,6 +1524,35 @@
       "slot_write_members": 14579540,
       "token": 16432,
       "vtable_rva": 53981120
+    },
+    "CProposeResolutionCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1673536,
+      "fields": [
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 225,
+          "token_hex": "0x00e1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CProposeResolutionCommand",
+      "slot_clone": 1673536,
+      "slot_dtor_del": 1673524,
+      "slot_execute": 1646072,
+      "slot_get_type": 1673528,
+      "slot_is_valid": 1646764,
+      "slot_write_members": 1648844,
+      "token": 15811,
+      "vtable_rva": 53165376
     },
     "CReinforceFleetCommand": {
       "alloc_size": 40,
@@ -618,6 +1582,35 @@
       "slot_write_members": 1933024,
       "token": 15242,
       "vtable_rva": 53195696
+    },
+    "CRemoveBuildableFromQueueCommand": {
+      "alloc_size": 40,
+      "factory_rva": 15263816,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 850,
+          "token_hex": "0x0352"
+        }
+      ],
+      "name": "CRemoveBuildableFromQueueCommand",
+      "slot_clone": 15263816,
+      "slot_dtor_del": 15263916,
+      "slot_execute": 15254248,
+      "slot_get_type": 15263808,
+      "slot_is_valid": 15254404,
+      "slot_write_members": 15254064,
+      "token": 15926,
+      "vtable_rva": 54002776
     },
     "CRemoveEdictCommand": {
       "alloc_size": 80,
@@ -669,6 +1662,71 @@
       "slot_write_members": 1753796,
       "token": 13311,
       "vtable_rva": 53177432
+    },
+    "CRemoveSystemClaimCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1471176,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 12479,
+          "token_hex": "0x30bf"
+        },
+        {
+          "kind": "u32",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 12294,
+          "token_hex": "0x3006"
+        }
+      ],
+      "name": "CRemoveSystemClaimCommand",
+      "slot_clone": 1471176,
+      "slot_dtor_del": 1471164,
+      "slot_execute": 1433904,
+      "slot_get_type": 1471168,
+      "slot_is_valid": 1432788,
+      "slot_write_members": 1432624,
+      "token": 15066,
+      "vtable_rva": 53148888
+    },
+    "CResearchSpecialProjectCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1463104,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "u32",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11704,
+          "token_hex": "0x2db8"
+        }
+      ],
+      "name": "CResearchSpecialProjectCommand",
+      "slot_clone": 1463104,
+      "slot_dtor_del": 1463092,
+      "slot_execute": 1357860,
+      "slot_get_type": 1463096,
+      "slot_is_valid": 1359876,
+      "slot_write_members": 1359596,
+      "token": 11708,
+      "vtable_rva": 53137240
     },
     "CResearchTechnologyCommand": {
       "alloc_size": 40,
@@ -814,6 +1872,35 @@
       "token": 12139,
       "vtable_rva": 53140984
     },
+    "CSetFleetGroundSupportStanceCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1964224,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11781,
+          "token_hex": "0x2e05"
+        }
+      ],
+      "name": "CSetFleetGroundSupportStanceCommand",
+      "slot_clone": 1964224,
+      "slot_dtor_del": 1964212,
+      "slot_execute": 1876712,
+      "slot_get_type": 1964216,
+      "slot_is_valid": 1876892,
+      "slot_write_members": 1877076,
+      "token": 11785,
+      "vtable_rva": 53190080
+    },
     "CSetPolicyCommand": {
       "alloc_size": 56,
       "factory_rva": 1466908,
@@ -872,6 +1959,35 @@
       "token": 16895,
       "vtable_rva": 53151176
     },
+    "CSupportProposedResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674104,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CSupportProposedResolutionCommand",
+      "slot_clone": 1674104,
+      "slot_dtor_del": 1674092,
+      "slot_execute": 1655744,
+      "slot_get_type": 1674096,
+      "slot_is_valid": 1656192,
+      "slot_write_members": 1657344,
+      "token": 15849,
+      "vtable_rva": 53166424
+    },
     "CSwitchFleetStanceCommand": {
       "alloc_size": 40,
       "factory_rva": 1965224,
@@ -893,34 +2009,112 @@
       "slot_write_members": 1904608,
       "token": 12955,
       "vtable_rva": 53192160
+    },
+    "CVetoResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674680,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        }
+      ],
+      "name": "CVetoResolutionCommand",
+      "slot_clone": 1674680,
+      "slot_dtor_del": 1674668,
+      "slot_execute": 1665832,
+      "slot_get_type": 1674672,
+      "slot_is_valid": 1666280,
+      "slot_write_members": 1667452,
+      "token": 15866,
+      "vtable_rva": 53167464
+    },
+    "CWithdrawProposedResolutionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1674904,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 15804,
+          "token_hex": "0x3dbc"
+        }
+      ],
+      "name": "CWithdrawProposedResolutionCommand",
+      "slot_clone": 1674904,
+      "slot_dtor_del": 1674892,
+      "slot_execute": 1669276,
+      "slot_get_type": 1674896,
+      "slot_is_valid": 1669444,
+      "slot_write_members": 1669728,
+      "token": 15872,
+      "vtable_rva": 53167880
     }
   },
   "functions": {
+    "BuildableBaseSlot3": "0x1e228c",
+    "BuildableBaseSlot4": "0x1e2348",
     "ConsoleCmdMgrCreate": "0x271f92c",
     "ConsoleCmdMgrExecute": "0x271fef4",
+    "EventOptionPostSelection": "0x160ec80",
     "OperatorNew": "0x2bdba6c",
     "PdxStringFreeHeap": "0x273b5e0",
     "PdxStringInitFromCStr": "0x274ae50",
     "PostCommand": "0x7b04c4",
+    "SelectEventOptionCmdCopyCtor": "0x50f248",
+    "SelectEventOptionCmdCtor": "0x50f130",
     "SplitConsoleLine": "0x1e1814"
   },
   "globals": {
     "kAscPerkDBPtr": "0x35aabd0",
+    "kBuildingTypeDBPtr": "0x35aae40",
     "kColonyTypeDBPtr": "0x35ac550",
     "kConsoleCmdMgrPtr": "0x3600738",
     "kCountryPoolPtr": "0x35a9f68",
     "kDecisionDBPtr": "0x35ac548",
+    "kDiploActionTypeDBPtr": "0x35aa248",
+    "kDistrictTypeDBPtr": "0x35ab628",
+    "kFederationLawDBPtr": "0x35afa38",
     "kFleetPoolPtr": "0x35aa650",
     "kGalObjPoolPtr": "0x35aa848",
     "kGameStatePtr": "0x35f81f8",
     "kInGameIdlerPtr": "0x35f81e0",
     "kPdxStringVtable": "0x329a360",
     "kPolicyDBPtr": "0x35abc10",
+    "kRelicsDBPtr": "0x35abc80",
+    "kResolutionTypeDBPtr": "0x35ac010",
+    "kStarbaseBuildingDBPtr": "0x35b02e8",
+    "kStarbaseLevelTypeDBPtr": "0x35acae0",
+    "kStarbaseModuleDBPtr": "0x35b02e0",
+    "kStrategicResourceDBPtr": "0x35aa0c0",
     "kTechnologyDBPtr": "0x35aaa58",
-    "kTraditionDBPtr": "0x35aabc0"
+    "kTraditionDBPtr": "0x35aabc0",
+    "kWarGoalTypeDBPtr": "0x35ab670",
+    "kZoneTypeDBPtr": "0x35ab648"
   },
   "lc_uuid": "7187791D-5227-3B7C-A4D1-E39760ED1DA2",
   "offsets": {
+    "kDateEpochTicks": "0x29c55c0",
+    "kDateTicksPerYear": "0x21c0",
+    "kGameStateDate": "0xb8",
     "kGameStateNumPlayers": "0x24",
     "kGameStateSubTick": "0x8",
     "kIdlerExiting": "0xa48",
@@ -932,5 +2126,21 @@
   "schema_version": 1,
   "target": "macos_arm64_v462_9281",
   "text_vmaddr": "0x100000000",
-  "total_command_rtti_count": 321
+  "total_command_rtti_count": 321,
+  "vtables": {
+    "CAnomalyWindow": "0x33a8728",
+    "CBuildableArmy": "0x337fc48",
+    "CBuildableBuilding": "0x3381db0",
+    "CBuildableClearDepositBlocker": "0x3382be0",
+    "CBuildableDistrict": "0x33826e8",
+    "CBuildableShip": "0x3383ef0",
+    "CBuildableStarbaseBuilding": "0x3384fc0",
+    "CBuildableStarbaseModule": "0x3385148",
+    "CBuildableStarbaseUpgrade": "0x33852a8",
+    "CBuildableZone": "0x3382998",
+    "CEventWindow": "0x33d3cc0",
+    "CFirstContactView": "0x33d7a58",
+    "CInGameIdler": "0x32aabf8",
+    "CStartScreenWindow": "0x3452f68"
+  }
 }

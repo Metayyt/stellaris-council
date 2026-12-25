@@ -74,6 +74,7 @@ class StarSystem:
     is_chokepoint: bool = False
     border_neighbors: List[str] = field(default_factory=list)
     flags: List[str] = field(default_factory=list)
+    claims: List[Dict[str, Any]] = field(default_factory=list)
     visibility: str = "full"  # "full" | "sensor_fringe"
 
 
@@ -89,6 +90,8 @@ class FleetInfo:
     military_power: float = 0.0
     is_civilian: bool = False
     stance: str = ""
+    ground_support_stance: str = ""
+    ship_class: str = ""
 
 
 @dataclass
@@ -187,6 +190,13 @@ class Empire:
     leaders: List[Dict[str, Any]] = field(default_factory=list)
     factions: List[Dict[str, Any]] = field(default_factory=list)
     monthly_market_trades: List[Dict[str, Any]] = field(default_factory=list)
+    # P0-P2 extended telemetry (federations, starbases, fleet templates, claims, digs, rifts)
+    federation_id: Optional[str] = None
+    diplomatic_weight: float = 0.0
+    starbases: List[Dict[str, Any]] = field(default_factory=list)
+    fleet_templates: List[Dict[str, Any]] = field(default_factory=list)
+    archaeological_sites: List[Dict[str, Any]] = field(default_factory=list)
+    astral_rifts: List[Dict[str, Any]] = field(default_factory=list)
 
     def planet(self, planet_id: str) -> Planet:
         if planet_id not in self.planets:
@@ -255,6 +265,11 @@ class GameState:
     systems: Dict[str, StarSystem] = field(default_factory=dict)
     trade_deals: Dict[str, TradeDeal] = field(default_factory=dict)
     wars: List[Dict[str, Any]] = field(default_factory=list)
+    galactic_community: Dict[str, Any] = field(default_factory=dict)
+    federations: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    agreements: List[Dict[str, Any]] = field(default_factory=list)
+    archaeological_sites: List[Dict[str, Any]] = field(default_factory=list)
+    astral_rifts: List[Dict[str, Any]] = field(default_factory=list)
     paused: Optional[bool] = None
     speed: Optional[int] = None
     cheated_on_save: bool = False

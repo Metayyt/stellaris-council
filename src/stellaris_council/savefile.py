@@ -349,6 +349,9 @@ DEFAULT_FAST_SECTIONS: Set[str] = {
     "districts",
     "trade_deal",
     "agreements",
+    "federation",
+    "fleet",
+    "fleet_template",
     "war",
     "situations",
     "galactic_community",
@@ -359,6 +362,7 @@ DEFAULT_FAST_SECTIONS: Set[str] = {
     "focus_cards",
     "council_positions",
     "archaeological_sites",
+    "astral_rifts",
     "leaders",
     "pop_factions",
 }

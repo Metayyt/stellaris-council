@@ -17,6 +17,7 @@ from .knowledge import (
     LocalGameKnowledge,
     evaluate_agenda_eligibility,
     evaluate_ascension_perk_eligibility,
+    evaluate_decision_eligibility,
     evaluate_edict_eligibility,
     evaluate_tradition_tree_eligibility,
 )
@@ -271,6 +272,17 @@ def project_system(state: GameState, sys_id: str) -> Dict[str, Any]:
         ],
         "bypasses": list(sys.bypasses),
         "flags": list(sys.flags[:20]),
+        "claims": [
+            {
+                **c,
+                "owner_name": (
+                    state.empires[str(c.get("owner") or "")].name
+                    if str(c.get("owner") or "") in state.empires
+                    else f"帝国 #{c.get('owner')}"
+                ),
+            }
+            for c in (sys.claims or [])
+        ],
         "colonies": planets,
     }
 
@@ -294,6 +306,7 @@ def project_empire(
     trad_catalog = knowledge.traditions() if knowledge else {}
     perk_catalog = knowledge.ascension_perks() if knowledge else {}
     relic_catalog = knowledge.relics() if knowledge else {}
+    decision_catalog = knowledge.decisions() if knowledge else {}
 
     policies_ui = []
     for pkey, selected in sorted(emp.active_policies.items()):
@@ -473,6 +486,19 @@ def project_empire(
             "monthly_market_trades": list(emp.monthly_market_trades),
         }
 
+    eligible_decisions: List[Dict[str, Any]] = []
+    if is_player:
+        for dkey, dmeta in sorted(decision_catalog.items()):
+            ok_dec, _rs_dec = evaluate_decision_eligibility(dmeta, emp)
+            if ok_dec:
+                eligible_decisions.append(
+                    {
+                        "key": dkey,
+                        "label": dmeta.get("label", dkey),
+                        "cost": dict(dmeta.get("cost") or {}),
+                    }
+                )
+
     return {
         "id": emp.id,
         "name": emp.name,
@@ -484,6 +510,8 @@ def project_empire(
         "ethics": list(emp.ethics),
         "civics": list(emp.civics),
         "origin": emp.origin,
+        "federation_id": emp.federation_id if is_player else None,
+        "diplomatic_weight": emp.diplomatic_weight if is_player else None,
         "metrics": dict(emp.metrics),
         "notes": list(emp.notes),
         "stockpiles": dict(emp.stockpiles),
@@ -502,6 +530,11 @@ def project_empire(
         "council_agenda": dict(emp.council_agenda) if is_player else {},
         "situations": list(emp.situations) if is_player else [],
         "monthly_market_trades": list(emp.monthly_market_trades) if is_player else [],
+        "build_queues": list(emp.build_queues) if is_player else [],
+        "starbases": list(emp.starbases[:40]) if is_player else [],
+        "archaeological_sites": list(emp.archaeological_sites[:30]) if is_player else [],
+        "astral_rifts": list(emp.astral_rifts[:30]) if is_player else [],
+        "eligible_decisions": eligible_decisions[:40] if is_player else [],
         "fleets": [
             {
                 "id": f.id,
@@ -545,6 +578,306 @@ def project_empire(
 
 def project_ai_empires(raw_state: GameState, strict_fog: bool = True) -> List[Dict[str, Any]]:
     return analyze_ai_empires(raw_state, raw_state.player_id, strict_fog=strict_fog)
+
+
+def project_galactic_community(
+    state: GameState,
+    empire_id: Optional[str] = None,
+    knowledge: Optional[LocalGameKnowledge] = None,
+) -> Dict[str, Any]:
+    """Fog-safe Galactic Community overview shared by Web UI, LLM, and MCP."""
+    eid = empire_id or state.player_id or "0"
+    gc = state.galactic_community or {}
+    res_catalog = knowledge.resolutions() if knowledge else {}
+
+    def _emp_name(cid: str) -> str:
+        return state.empires[cid].name if cid in state.empires else f"帝国 #{cid}"
+
+    members = [
+        {"id": str(m), "name": _emp_name(str(m))}
+        for m in (gc.get("members") or [])
+        if str(m) in state.empires
+    ]
+    council = [
+        {"id": str(m), "name": _emp_name(str(m))}
+        for m in (gc.get("council") or [])
+        if str(m) in state.empires
+    ]
+    passed = [
+        {
+            "key": str(rk),
+            "label": res_catalog.get(str(rk), {}).get("label", str(rk)),
+        }
+        for rk in (gc.get("passed_resolutions") or [])
+    ]
+    proposed = []
+    for pr in gc.get("proposed_resolutions") or []:
+        rk = str(pr.get("type") or "")
+        prop_id = str(pr.get("proposer") or "")
+        proposed.append(
+            {
+                "key": rk,
+                "label": res_catalog.get(rk, {}).get("label", rk),
+                "proposer": prop_id if prop_id in state.empires else "",
+                "proposer_name": _emp_name(prop_id) if prop_id in state.empires else "",
+                "supporters": [str(x) for x in (pr.get("supporters") or []) if str(x) in state.empires],
+                "opposers": [str(x) for x in (pr.get("opposers") or []) if str(x) in state.empires],
+            }
+        )
+    sf_raw = gc.get("senate_floor") or {}
+    senate_floor: Dict[str, Any] = {}
+    if sf_raw and sf_raw.get("type"):
+        sfk = str(sf_raw.get("type") or "")
+        sf_prop = str(sf_raw.get("proposer") or "")
+        senate_floor = {
+            "key": sfk,
+            "label": res_catalog.get(sfk, {}).get("label", sfk),
+            "days_left": int(sf_raw.get("days_left") or 0),
+            "proposer": sf_prop if sf_prop in state.empires else "",
+            "proposer_name": _emp_name(sf_prop) if sf_prop in state.empires else "",
+            "supporters": [str(x) for x in (sf_raw.get("supporters") or []) if str(x) in state.empires],
+            "opposers": [str(x) for x in (sf_raw.get("opposers") or []) if str(x) in state.empires],
+        }
+    custodian = str(gc.get("custodian") or "")
+    emperor = str(gc.get("emperor") or "")
+    is_member = any(m["id"] == eid for m in members)
+    sample_resolutions = [
+        {"key": k, "label": m.get("label", k), "cost": dict(m.get("cost") or {})}
+        for k, m in sorted(res_catalog.items())[:40]
+    ]
+    return {
+        "empire_id": eid,
+        "formed": bool(gc.get("formed")),
+        "is_member": is_member,
+        "election_days": int(gc.get("election") or 0),
+        "could_end_senate_session": bool(gc.get("could_end_senate_session")),
+        "custodian": custodian if custodian in state.empires else "",
+        "custodian_name": _emp_name(custodian) if custodian in state.empires else "",
+        "emperor": emperor if emperor in state.empires else "",
+        "emperor_name": _emp_name(emperor) if emperor in state.empires else "",
+        "members": members,
+        "council": council,
+        "passed_resolutions": passed,
+        "proposed_resolutions": proposed,
+        "senate_floor": senate_floor,
+        "emergency_fund": dict(gc.get("emergency_fund") or {}),
+        "available_resolutions": sample_resolutions,
+    }
+
+
+def project_diplomacy_and_federations(
+    state: GameState,
+    empire_id: Optional[str] = None,
+    knowledge: Optional[LocalGameKnowledge] = None,
+) -> Dict[str, Any]:
+    """Fog-safe federations, vassal/overlord agreements, and incoming offers."""
+    eid = empire_id or state.player_id or "0"
+    emp = state.empires.get(eid)
+
+    def _emp_name(cid: str) -> str:
+        return state.empires[cid].name if cid in state.empires else f"帝国 #{cid}"
+
+    federations_out: List[Dict[str, Any]] = []
+    for fid, fed in sorted((state.federations or {}).items()):
+        members = [
+            {"id": str(m), "name": _emp_name(str(m))}
+            for m in (fed.get("members") or [])
+            if str(m) in state.empires
+        ]
+        associates = [
+            {"id": str(m), "name": _emp_name(str(m))}
+            for m in (fed.get("associates") or [])
+            if str(m) in state.empires
+        ]
+        if not members and not associates:
+            continue
+        leader = str(fed.get("leader") or "")
+        federations_out.append(
+            {
+                "id": fid,
+                "name": fed.get("name") or fid,
+                "type": fed.get("type") or "",
+                "level": int(fed.get("level") or 1),
+                "is_member": any(m["id"] == eid for m in members),
+                "leader": leader if leader in state.empires else "",
+                "leader_name": _emp_name(leader) if leader in state.empires else "",
+                "cohesion": fed.get("cohesion"),
+                "experience": fed.get("experience"),
+                "members": members,
+                "associates": associates,
+                "laws": dict(fed.get("laws") or {}),
+                "perks": list(fed.get("perks") or []),
+                "succession_type": fed.get("succession_type") or "",
+                "succession_term": fed.get("succession_term") or "",
+            }
+        )
+
+    agreements_out: List[Dict[str, Any]] = []
+    for ag in state.agreements or []:
+        owner = str(ag.get("owner") or "")
+        target = str(ag.get("target") or "")
+        if owner != eid and target != eid:
+            continue
+        agreements_out.append(
+            {
+                **ag,
+                "owner_name": _emp_name(owner) if owner else "",
+                "target_name": _emp_name(target) if target else "",
+                "role": "overlord" if owner == eid else "subject",
+            }
+        )
+
+    incoming_out: List[Dict[str, Any]] = []
+    if emp is not None and emp.id == state.player_id:
+        for item in emp.incoming_actions or []:
+            actor_id = str(item.get("actor") or "")
+            incoming_out.append(
+                {
+                    **item,
+                    "actor_name": _emp_name(actor_id) if actor_id else "未知",
+                }
+            )
+
+    rivals_out = []
+    if emp is not None:
+        for rid in emp.rivals:
+            if rid in state.empires:
+                rivals_out.append({"id": rid, "name": _emp_name(rid)})
+
+    trade_deals_out: List[Dict[str, Any]] = []
+    for td_id, td in sorted(state.trade_deals.items()):
+        if eid not in (td.first_country, td.second_country):
+            continue
+        cp = td.counterparty_for(eid) or ""
+        trade_deals_out.append(
+            {
+                "id": td_id,
+                "counterparty_id": cp,
+                "counterparty_name": _emp_name(cp),
+                "date": td.date,
+                "length_years": td.length,
+                "outflow": td.outflow_for(eid),
+                "inflow": td.inflow_for(eid),
+            }
+        )
+
+    return {
+        "empire_id": eid,
+        "empire_name": emp.name if emp else _emp_name(eid),
+        "federation_id": emp.federation_id if emp else None,
+        "federations": federations_out,
+        "agreements": agreements_out,
+        "incoming_actions": incoming_out,
+        "rivals": rivals_out,
+        "trade_deals": trade_deals_out,
+    }
+
+
+def project_fleets_and_wars(
+    state: GameState,
+    empire_id: Optional[str] = None,
+    knowledge: Optional[LocalGameKnowledge] = None,
+) -> Dict[str, Any]:
+    """Fog-safe fleets, templates, starbases, active wars, and claims."""
+    eid = empire_id or state.player_id or "0"
+    emp = state.empires.get(eid)
+    is_player = emp is not None and emp.id == state.player_id
+    wg_catalog = knowledge.war_goals() if knowledge else {}
+
+    def _sys_name(sid: Optional[str]) -> str:
+        if not sid:
+            return ""
+        return state.systems[sid].name if sid in state.systems else ""
+
+    def _emp_name(cid: str) -> str:
+        return state.empires[cid].name if cid in state.empires else f"帝国 #{cid}"
+
+    fleets_out: List[Dict[str, Any]] = []
+    if emp is not None:
+        for f in emp.fleets.values():
+            fleets_out.append(
+                {
+                    "id": f.id,
+                    "name": f.name,
+                    "system_id": f.system_id,
+                    "system_name": _sys_name(f.system_id),
+                    "ship_count": f.ship_count,
+                    "military_power": round(f.military_power, 1),
+                    "is_civilian": f.is_civilian,
+                    "stance": f.stance,
+                    "ground_support_stance": f.ground_support_stance,
+                    "ship_class": f.ship_class,
+                }
+            )
+    fleets_out.sort(key=lambda x: (x["is_civilian"], -x["military_power"]))
+
+    starbases_out = list(emp.starbases[:60]) if (emp is not None and is_player) else []
+    templates_out = list(emp.fleet_templates[:40]) if (emp is not None and is_player) else []
+
+    wars_out: List[Dict[str, Any]] = []
+    for w in state.wars or []:
+        attackers = [
+            {"id": str(c), "name": _emp_name(str(c))}
+            for c in (w.get("attackers") or [])
+            if str(c) in state.empires
+        ]
+        defenders = [
+            {"id": str(c), "name": _emp_name(str(c))}
+            for c in (w.get("defenders") or [])
+            if str(c) in state.empires
+        ]
+        wars_out.append(
+            {
+                "id": str(w.get("id") or ""),
+                "name": str(w.get("name") or ""),
+                "start_date": str(w.get("start_date") or ""),
+                "attacker_war_exhaustion": round(float(w.get("attacker_war_exhaustion") or 0.0), 3),
+                "defender_war_exhaustion": round(float(w.get("defender_war_exhaustion") or 0.0), 3),
+                "attackers": attackers,
+                "defenders": defenders,
+                "involving_player": any(a["id"] == eid for a in attackers) or any(d["id"] == eid for d in defenders),
+            }
+        )
+
+    claims_out: List[Dict[str, Any]] = []
+    for s in state.systems.values():
+        for cl in s.claims or []:
+            owner_cl = str(cl.get("owner") or "")
+            if owner_cl == eid or (s.owner_id == eid and owner_cl in state.empires):
+                claims_out.append(
+                    {
+                        "system_id": s.id,
+                        "system_name": s.name,
+                        "system_owner_id": s.owner_id,
+                        "system_owner_name": _emp_name(s.owner_id) if s.owner_id else "",
+                        "claimant_id": owner_cl,
+                        "claimant_name": _emp_name(owner_cl),
+                        "claims": int(cl.get("claims") or 1),
+                        "date": str(cl.get("date") or ""),
+                        "direction": "outgoing" if owner_cl == eid else "incoming",
+                    }
+                )
+
+    war_goals_sample = [
+        {"key": k, "label": m.get("label", k), "casus_belli": m.get("casus_belli", "")}
+        for k, m in sorted(wg_catalog.items())[:30]
+    ]
+
+    return {
+        "empire_id": eid,
+        "empire_name": emp.name if emp else _emp_name(eid),
+        "fleet_size": emp.metrics.get("fleet_size", 0.0) if emp else 0.0,
+        "used_naval_capacity": emp.metrics.get("used_naval_capacity", 0.0) if emp else 0.0,
+        "starbase_capacity": emp.starbase_capacity if emp else 0,
+        "starbase_capacity_used": emp.starbase_capacity_used if emp else 0,
+        "fleets": fleets_out[:60],
+        "fleet_templates": templates_out,
+        "starbases": starbases_out,
+        "wars": wars_out,
+        "claims": claims_out,
+        "casus_belli": list(emp.casus_belli[:20]) if (emp is not None and is_player) else [],
+        "war_goals": war_goals_sample,
+    }
 
 
 def search_known_systems(

@@ -3,8 +3,9 @@
 // Starts (or attaches to) the local Python Web Console (127.0.0.1), provides
 // native macOS menus (Cmd+C/V/X/A/Q/L/S/R), bridges native macOS voice input
 // (AVAudioEngine + SFSpeechRecognizer, preferring on-device recognition) into
-// every web sub-window via WKScriptMessageHandler ("voiceInput"), and stops
-// its spawned server cleanly on Quit.
+// every web sub-window via WKScriptMessageHandler ("voiceInput"), bridges
+// main/compact HUD window switching ("windowMode"), hosts an always-on-top
+// floating NSPanel HUD (?compact=1), and stops its spawned server cleanly on Quit.
 
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
@@ -16,9 +17,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-@interface AppDelegate : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler>
+@interface AppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property (strong) NSWindow* window;
 @property (strong) WKWebView* webView;
+@property (strong) NSPanel* compactPanel;
+@property (strong) WKWebView* compactWebView;
 @property (strong) NSTask* serverTask;
 @property (assign) int port;
 @property (strong) NSString* repoRoot;
@@ -29,6 +32,7 @@
 @property (strong) SFSpeechAudioBufferRecognitionRequest* recognitionRequest;
 @property (strong) SFSpeechRecognitionTask* recognitionTask;
 @property (copy) NSString* activeVoiceTargetId;
+@property (weak) WKWebView* activeVoiceWebView;
 @property (assign) BOOL isRecording;
 @end
 
@@ -79,13 +83,16 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     return @"/Users/yuyuetao/Documents/game/stellaris-council";
 }
 
-- (void)emitVoiceEvent:(NSDictionary*)payload {
+- (void)emitVoiceEvent:(NSDictionary*)payload toWebView:(WKWebView*)targetWebView {
     NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (!data) return;
     NSString* json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    __weak WKWebView* weakTarget = targetWebView ?: self.activeVoiceWebView ?: self.webView;
     dispatch_async(dispatch_get_main_queue(), ^{
+        WKWebView* dest = weakTarget ?: self.webView;
+        if (!dest) return;
         NSString* js = [NSString stringWithFormat:@"if (window.__onNativeVoiceEvent) window.__onNativeVoiceEvent(%@);", json];
-        [self.webView evaluateJavaScript:js completionHandler:nil];
+        [dest evaluateJavaScript:js completionHandler:nil];
     });
 }
 
@@ -101,19 +108,24 @@ static BOOL IsUpdatedCouncilRunning(int port) {
         [self.recognitionTask cancel];
     }
     NSString* tid = self.activeVoiceTargetId ?: @"";
+    WKWebView* dest = self.activeVoiceWebView;
     BOOL wasRecording = self.isRecording;
     self.recognitionRequest = nil;
     self.recognitionTask = nil;
     self.isRecording = NO;
     self.activeVoiceTargetId = nil;
+    self.activeVoiceWebView = nil;
     if (wasRecording) {
-        [self emitVoiceEvent:@{ @"type": @"end", @"targetId": tid }];
+        [self emitVoiceEvent:@{ @"type": @"end", @"targetId": tid } toWebView:dest];
     }
 }
 
-- (void)beginRecognitionWithLocale:(NSString*)localeId targetId:(NSString*)targetId {
+- (void)beginRecognitionWithLocale:(NSString*)localeId
+                          targetId:(NSString*)targetId
+                       fromWebView:(WKWebView*)sourceWebView {
     [self stopNativeVoice];
 
+    WKWebView* targetWebView = sourceWebView ?: self.webView;
     NSLocale* locale = [NSLocale localeWithLocaleIdentifier:(localeId.length > 0 ? localeId : @"zh-CN")];
     self.speechRecognizer = [[SFSpeechRecognizer alloc] initWithLocale:locale];
     if (!self.speechRecognizer || !self.speechRecognizer.available) {
@@ -121,7 +133,7 @@ static BOOL IsUpdatedCouncilRunning(int port) {
             @"type": @"error",
             @"targetId": targetId ?: @"",
             @"error": [NSString stringWithFormat:@"语音识别服务暂不可用（locale=%@）", localeId ?: @"zh-CN"],
-        }];
+        } toWebView:targetWebView];
         return;
     }
 
@@ -144,28 +156,31 @@ static BOOL IsUpdatedCouncilRunning(int port) {
             @"type": @"error",
             @"targetId": targetId ?: @"",
             @"error": @"未检测到可用麦克风输入设备，请检查系统声音设置。",
-        }];
+        } toWebView:targetWebView];
         return;
     }
 
     self.activeVoiceTargetId = targetId ?: @"";
+    self.activeVoiceWebView = targetWebView;
     self.isRecording = YES;
-    [self emitVoiceEvent:@{ @"type": @"start", @"targetId": self.activeVoiceTargetId }];
+    [self emitVoiceEvent:@{ @"type": @"start", @"targetId": self.activeVoiceTargetId } toWebView:targetWebView];
 
     __weak AppDelegate* weakSelf = self;
+    __weak WKWebView* weakTargetWebView = targetWebView;
     self.recognitionTask = [self.speechRecognizer
         recognitionTaskWithRequest:self.recognitionRequest
                      resultHandler:^(SFSpeechRecognitionResult* result, NSError* error) {
         AppDelegate* strongSelf = weakSelf;
         if (!strongSelf) return;
         NSString* tid = strongSelf.activeVoiceTargetId ?: @"";
+        WKWebView* dest = strongSelf.activeVoiceWebView ?: weakTargetWebView;
         if (result) {
             NSString* text = result.bestTranscription.formattedString ?: @"";
             [strongSelf emitVoiceEvent:@{
                 @"type": result.isFinal ? @"final" : @"partial",
                 @"targetId": tid,
                 @"text": text,
-            }];
+            } toWebView:dest];
             if (result.isFinal) {
                 [strongSelf stopNativeVoice];
                 return;
@@ -176,7 +191,7 @@ static BOOL IsUpdatedCouncilRunning(int port) {
                 @"type": @"error",
                 @"targetId": tid,
                 @"error": error.localizedDescription ?: @"speech error",
-            }];
+            } toWebView:dest];
             [strongSelf stopNativeVoice];
         }
     }];
@@ -197,38 +212,43 @@ static BOOL IsUpdatedCouncilRunning(int port) {
             @"type": @"error",
             @"targetId": self.activeVoiceTargetId,
             @"error": startErr.localizedDescription ?: @"无法启动麦克风采集",
-        }];
+        } toWebView:targetWebView];
         [self stopNativeVoice];
     }
 }
 
-- (void)startNativeVoiceWithLocale:(NSString*)localeId targetId:(NSString*)targetId {
+- (void)startNativeVoiceWithLocale:(NSString*)localeId
+                          targetId:(NSString*)targetId
+                       fromWebView:(WKWebView*)sourceWebView {
     __weak AppDelegate* weakSelf = self;
+    __weak WKWebView* weakSourceWebView = sourceWebView ?: self.webView;
     [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
         dispatch_async(dispatch_get_main_queue(), ^{
             AppDelegate* strongSelf = weakSelf;
             if (!strongSelf) return;
+            WKWebView* targetWebView = weakSourceWebView ?: strongSelf.webView;
             if (status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
                 [strongSelf emitVoiceEvent:@{
                     @"type": @"error",
                     @"targetId": targetId ?: @"",
                     @"error": @"未授予语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别 & 麦克风」中允许 Stellaris Council。",
-                }];
+                } toWebView:targetWebView];
                 return;
             }
             [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     AppDelegate* s2 = weakSelf;
                     if (!s2) return;
+                    WKWebView* dest = weakSourceWebView ?: s2.webView;
                     if (!granted) {
                         [s2 emitVoiceEvent:@{
                             @"type": @"error",
                             @"targetId": targetId ?: @"",
                             @"error": @"未授予麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Stellaris Council。",
-                        }];
+                        } toWebView:dest];
                         return;
                     }
-                    [s2 beginRecognitionWithLocale:localeId targetId:targetId];
+                    [s2 beginRecognitionWithLocale:localeId targetId:targetId fromWebView:dest];
                 });
             }];
         });
@@ -238,16 +258,30 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 - (void)userContentController:(WKUserContentController*)controller
       didReceiveScriptMessage:(WKScriptMessage*)message {
     (void)controller;
-    if (![message.name isEqualToString:@"voiceInput"]) return;
     if (![message.body isKindOfClass:[NSDictionary class]]) return;
     NSDictionary* body = (NSDictionary*)message.body;
     NSString* action = [body[@"action"] isKindOfClass:[NSString class]] ? body[@"action"] : @"";
-    if ([action isEqualToString:@"start"]) {
-        NSString* locale = [body[@"locale"] isKindOfClass:[NSString class]] ? body[@"locale"] : @"zh-CN";
-        NSString* targetId = [body[@"targetId"] isKindOfClass:[NSString class]] ? body[@"targetId"] : @"";
-        [self startNativeVoiceWithLocale:locale targetId:targetId];
-    } else if ([action isEqualToString:@"stop"]) {
-        [self stopNativeVoice];
+
+    if ([message.name isEqualToString:@"voiceInput"]) {
+        if ([action isEqualToString:@"start"]) {
+            NSString* locale = [body[@"locale"] isKindOfClass:[NSString class]] ? body[@"locale"] : @"zh-CN";
+            NSString* targetId = [body[@"targetId"] isKindOfClass:[NSString class]] ? body[@"targetId"] : @"";
+            [self startNativeVoiceWithLocale:locale targetId:targetId fromWebView:message.webView];
+        } else if ([action isEqualToString:@"stop"]) {
+            [self stopNativeVoice];
+        }
+        return;
+    }
+
+    if ([message.name isEqualToString:@"windowMode"]) {
+        if ([action isEqualToString:@"toggleCompact"]) {
+            [self toggleCompactMode:nil];
+        } else if ([action isEqualToString:@"showMain"]) {
+            [self showMainMode];
+        } else if ([action isEqualToString:@"showCompact"]) {
+            [self showCompactMode];
+        }
+        return;
     }
 }
 
@@ -287,6 +321,11 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 
     NSMenuItem* viewItem = [[NSMenuItem alloc] init];
     NSMenu* viewMenu = [[NSMenu alloc] initWithTitle:@"视图"];
+    NSMenuItem* toggleCompactItem = [[NSMenuItem alloc] initWithTitle:@"切换悬浮精简 HUD" action:@selector(toggleCompactMode:) keyEquivalent:@"H"];
+    toggleCompactItem.keyEquivalentModifierMask = (NSEventModifierFlagCommand | NSEventModifierFlagShift);
+    toggleCompactItem.target = self;
+    [viewMenu addItem:toggleCompactItem];
+    [viewMenu addItem:[NSMenuItem separatorItem]];
     NSMenuItem* reloadItem = [[NSMenuItem alloc] initWithTitle:@"重新加载控制台" action:@selector(reloadWebView:) keyEquivalent:@"r"];
     reloadItem.target = self;
     [viewMenu addItem:reloadItem];
@@ -296,19 +335,134 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [NSApp setMainMenu:mainMenu];
 }
 
+- (WKWebView*)createConfiguredWebViewWithFrame:(NSRect)frame {
+    WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
+    WKUserContentController* ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:self name:@"voiceInput"];
+    [ucc addScriptMessageHandler:self name:@"windowMode"];
+    WKUserScript* flagScript = [[WKUserScript alloc]
+        initWithSource:@"window.__STELLARIS_NATIVE_VOICE__ = true; window.__STELLARIS_NATIVE_HUD__ = true;"
+         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+      forMainFrameOnly:YES];
+    [ucc addUserScript:flagScript];
+    config.userContentController = ucc;
+
+    WKWebView* wv = [[WKWebView alloc] initWithFrame:frame configuration:config];
+    wv.navigationDelegate = self;
+    wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    return wv;
+}
+
+- (void)ensureCompactPanel {
+    if (self.compactPanel && self.compactWebView) return;
+
+    CGFloat width = 420.0;
+    CGFloat height = 640.0;
+    NSScreen* screen = (self.window && self.window.screen) ? self.window.screen : [NSScreen mainScreen];
+    NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    CGFloat margin = 16.0;
+    CGFloat x = NSMaxX(visible) - width - margin;
+    CGFloat y = NSMinY(visible) + MAX(margin, (NSHeight(visible) - height) * 0.5);
+    NSRect panelFrame = NSMakeRect(x, y, width, height);
+
+    NSWindowStyleMask styleMask = (NSWindowStyleMaskTitled |
+                                   NSWindowStyleMaskClosable |
+                                   NSWindowStyleMaskResizable |
+                                   NSWindowStyleMaskNonactivatingPanel |
+                                   NSWindowStyleMaskUtilityWindow);
+
+    NSPanel* panel = [[NSPanel alloc] initWithContentRect:panelFrame
+                                                styleMask:styleMask
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    panel.title = [NSString stringWithFormat:@"Stellaris Council HUD (:%d)", self.port];
+    panel.level = NSFloatingWindowLevel;
+    panel.collectionBehavior = (NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                NSWindowCollectionBehaviorFullScreenAuxiliary);
+    panel.floatingPanel = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.releasedWhenClosed = NO;
+    panel.minSize = NSMakeSize(360.0, 460.0);
+    panel.delegate = self;
+
+    self.compactWebView = [self createConfiguredWebViewWithFrame:NSMakeRect(0, 0, width, height)];
+    panel.contentView = self.compactWebView;
+    self.compactPanel = panel;
+
+    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/?compact=1", self.port]];
+    [self.compactWebView loadRequest:[NSURLRequest requestWithURL:url]];
+}
+
+- (void)showCompactMode {
+    [self ensureCompactPanel];
+    if (self.activeVoiceWebView == self.webView && self.isRecording) {
+        [self stopNativeVoice];
+    }
+    if (self.window && self.window.isVisible) {
+        [self.window orderOut:nil];
+    }
+    [self.compactPanel makeKeyAndOrderFront:nil];
+}
+
+- (void)showMainMode {
+    if (self.activeVoiceWebView == self.compactWebView && self.isRecording) {
+        [self stopNativeVoice];
+    }
+    if (self.compactPanel && self.compactPanel.isVisible) {
+        [self.compactPanel orderOut:nil];
+    }
+    if (self.window) {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
+- (void)toggleCompactMode:(id)sender {
+    (void)sender;
+    if (self.compactPanel && self.compactPanel.isVisible) {
+        [self showMainMode];
+    } else {
+        [self showCompactMode];
+    }
+}
+
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+    if (sender == self.compactPanel) {
+        if (self.activeVoiceWebView == self.compactWebView && self.isRecording) {
+            [self stopNativeVoice];
+        }
+        [self.compactPanel orderOut:nil];
+        if (self.window && !self.window.isVisible) {
+            [self.window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        return NO;
+    }
+    return YES;
+}
+
 - (void)openParadoxLauncher:(id)sender {
     (void)sender;
+    if (self.window && !self.window.isVisible) {
+        [self showMainMode];
+    }
     [self.webView evaluateJavaScript:@"if (window._openLauncher) window._openLauncher();" completionHandler:nil];
 }
 
 - (void)syncSnapshot:(id)sender {
     (void)sender;
-    [self.webView evaluateJavaScript:@"document.getElementById('btnSync')?.click();" completionHandler:nil];
+    WKWebView* target = (self.compactPanel && self.compactPanel.isVisible && self.compactWebView)
+        ? self.compactWebView
+        : self.webView;
+    [target evaluateJavaScript:@"document.getElementById('btnSync')?.click();" completionHandler:nil];
 }
 
 - (void)reloadWebView:(id)sender {
     (void)sender;
     [self.webView reload];
+    if (self.compactWebView) {
+        [self.compactWebView reload];
+    }
 }
 
 - (int)startOrAttachBackend {
@@ -355,20 +509,11 @@ static BOOL IsUpdatedCouncilRunning(int port) {
                     backing:NSBackingStoreBuffered
                       defer:NO];
     self.window.title = [NSString stringWithFormat:@"Stellaris Council — 帝国议会与 Paradox 启动台 (:%d)", self.port];
+    self.window.releasedWhenClosed = NO;
+    self.window.delegate = self;
     [self.window center];
 
-    WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
-    WKUserContentController* ucc = [[WKUserContentController alloc] init];
-    [ucc addScriptMessageHandler:self name:@"voiceInput"];
-    WKUserScript* flagScript = [[WKUserScript alloc]
-        initWithSource:@"window.__STELLARIS_NATIVE_VOICE__ = true;"
-         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-      forMainFrameOnly:YES];
-    [ucc addUserScript:flagScript];
-    config.userContentController = ucc;
-
-    self.webView = [[WKWebView alloc] initWithFrame:frame configuration:config];
-    self.webView.navigationDelegate = self;
+    self.webView = [self createConfiguredWebViewWithFrame:frame];
     self.window.contentView = self.webView;
 
     NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/", self.port]];
@@ -379,6 +524,12 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)sender {
     (void)sender;
+    if (self.compactPanel && self.compactPanel.isVisible) {
+        return NO;
+    }
+    if (self.window && self.window.isVisible) {
+        return NO;
+    }
     return YES;
 }
 

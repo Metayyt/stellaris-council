@@ -16,10 +16,17 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from .attention import (
+    assess_event_risk_safe,
+    build_attention_snapshot,
+    format_attention_note,
+    run_until as run_until_loop,
+)
 from .economy_guard import EconomyAndTradeGuard
 from .fog_of_war import apply_fog_of_war
 from .galaxy import analyze_ai_empires, galaxy_summary
 from .governor import PlanetGovernor
+from .journal import CampaignJournal, derive_campaign_id, sanitize_ai_reply
 from .knowledge import LocalGameKnowledge, WikiSearcher
 from .llm_client import LLMClient, load_llm_config
 from .playbooks import (
@@ -286,6 +293,126 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "get_attention",
+        "description": "获取当前实时注意快照：待处理弹窗事件、空闲科研/议程/传统/飞升、贸易风险、待答复外交与进行中的战争。",
+        "parameters": {
+            "type": "object",
+            "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "get_active_events",
+        "description": "读取游戏中当前打开的事件弹窗及其选项，并附带本地脚本风险评级(assess_event_risk)。",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+    {
+        "name": "select_event_option",
+        "description": "为指定弹窗事件选择某个可用选项。高风险或未知 mod 事件即使在全自动模式下也会自动暂停并等待用户批准。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "window_id": {"type": "string"},
+                "option_index": {"type": "integer"},
+                "event_key": {"type": "string"},
+                "rationale": {"type": "string"},
+            },
+            "required": ["window_id", "option_index", "rationale"],
+        },
+    },
+    {
+        "name": "run_until",
+        "description": "解除暂停并推进游戏时间，遇到弹窗事件、游戏自动暂停、达到目标日期或超时会立即暂停并返回最新注意快照。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer"},
+                "until_date": {"type": "string"},
+                "speed": {"type": "integer"},
+                "max_seconds": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "get_campaign_deltas",
+        "description": "读取本局 SQLite 日志中最近检测到的关键变化（战争爆发/结束、科技/传统/飞升、赤字翻转、殖民地/遗珍/贸易协定/领袖变化）。",
+        "parameters": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer"}},
+        },
+    },
+    {
+        "name": "get_galactic_community",
+        "description": "读取星海共同体（GalCom）当前提案、表决与受迷雾保护的成员概况。",
+        "parameters": {
+            "type": "object",
+            "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "get_diplomacy",
+        "description": "读取联邦、附庸/宗主协议、待答复外交提议及受迷雾保护的外交关系。",
+        "parameters": {
+            "type": "object",
+            "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "get_fleets_wars",
+        "description": "读取玩家可见舰队、舰队模板、恒星基地、宣称星系与战争态势。",
+        "parameters": {
+            "type": "object",
+            "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "queue_buildable",
+        "description": "通过原生 queue_buildable RPC 建造或干跑校验建筑、区划、区域、障碍清除、舰船、恒星基地模块/建筑/升级。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "empire_id": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "building",
+                        "district",
+                        "zone",
+                        "blocker",
+                        "ship",
+                        "starbase_module",
+                        "starbase_building",
+                        "starbase_upgrade",
+                    ],
+                },
+                "key": {"type": "string"},
+                "planet_id": {"type": "string"},
+                "colony_id": {"type": "integer"},
+                "queue_id": {"type": "integer"},
+                "zone_id": {"type": "integer"},
+                "design_id": {"type": "integer"},
+                "deposit_id": {"type": "integer"},
+                "dry_run": {"type": "boolean"},
+                "rationale": {"type": "string"},
+            },
+            "required": ["kind", "key", "rationale"],
+        },
+    },
+    {
+        "name": "dry_run_action",
+        "description": "在不实际执行的情况下调用原生 IsValid() 干跑校验一条指令。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command_class": {"type": "string"},
+                "fields": {"type": "object"},
+            },
+            "required": ["command_class"],
+        },
+    },
+    {
         "name": "propose_empire_action",
         "description": "向游戏桥接器提交纯玩家合法的帝国原生操作。支持 set_policy, add_edict, remove_edict, toggle_edict, select_research, cancel_research, toggle_auto_research, set_designation, ascend_planet, set_council_agenda, finish_agenda, early_finish_agenda, activate_tradition, activate_ascension_perk, activate_relic, set_situation_approach, hire_leader, fire_leader, reinforce_fleet, switch_fleet_stance, set_paused, set_speed, sync_snapshot。",
         "parameters": {
@@ -315,6 +442,7 @@ class EmpireStrategist:
         wiki: Optional[WikiSearcher] = None,
         governor: Optional[PlanetGovernor] = None,
         llm_client: Optional[LLMClient] = None,
+        journal: Optional[CampaignJournal] = None,
     ) -> None:
         self.bridge = bridge
         self.guard = guard or getattr(bridge, "guard", None) or EconomyAndTradeGuard()
@@ -322,6 +450,7 @@ class EmpireStrategist:
         self.wiki = wiki or WikiSearcher()
         self.governor = governor or PlanetGovernor()
         self.llm_client = llm_client
+        self.journal = journal if journal is not None else CampaignJournal()
         prefs = load_council_prefs()
         self.doctrine = DoctrineState(
             doctrine_text=prefs.get("doctrine_text") or DoctrineState().doctrine_text,
@@ -363,8 +492,39 @@ class EmpireStrategist:
         mode = self.doctrine.execution_mode
 
         need_approval = False
+        event_risk: Optional[Dict[str, Any]] = None
+        if action.kind == "select_event_option":
+            ev_key = str((action.payload or {}).get("event_key") or (action.payload or {}).get("event_id") or "")
+            risk_info: Dict[str, Any] = dict(action.payload or {})
+            if ev_key and self.knowledge is not None and hasattr(self.knowledge, "lookup_event"):
+                try:
+                    lk = self.knowledge.lookup_event(ev_key)
+                    if isinstance(lk, dict):
+                        risk_info = lk
+                except Exception:
+                    pass
+            elif ev_key:
+                risk_info.setdefault("found", False)
+            event_risk = assess_event_risk_safe(self.knowledge, risk_info)
+
         if not force_execute:
-            if mode == "advise":
+            # High-risk event hard-pause escalation applies even in full_auto mode!
+            if event_risk and (event_risk.get("risk_tier") == "high" or event_risk.get("requires_approval")):
+                need_approval = True
+                try:
+                    self.bridge.execute(
+                        Action(
+                            turn=state.turn,
+                            empire_id=str(state.player_id or action.empire_id),
+                            kind="set_paused",
+                            payload={"paused": True},
+                            rationale=f"high-risk event hard-pause: {event_risk.get('summary')}",
+                            actor="risk_escalation",
+                        )
+                    )
+                except Exception:
+                    pass
+            elif mode == "advise":
                 need_approval = True
             elif mode == "semi_auto":
                 is_ai_target = (state.player_id is not None and action.empire_id != state.player_id)
@@ -376,20 +536,27 @@ class EmpireStrategist:
 
         if need_approval:
             pid = f"act_{uuid.uuid4().hex[:8]}"
+            guard_dict = verdict.as_dict()
+            if event_risk is not None:
+                guard_dict["event_risk"] = event_risk
             pending = PendingAction(
                 id=pid,
                 action=action,
                 summary=summary or f"{action.kind} on empire {action.empire_id}",
-                guard=verdict.as_dict(),
+                guard=guard_dict,
                 source=source,
             )
             self.pending_actions[pid] = pending
-            return {
+            out_dict: Dict[str, Any] = {
                 "status": "pending_approval",
                 "pending_id": pid,
-                "guard": verdict.as_dict(),
+                "guard": guard_dict,
                 "action": pending.as_dict(),
             }
+            if event_risk and (event_risk.get("risk_tier") == "high" or event_risk.get("requires_approval")):
+                out_dict["hard_paused"] = True
+                out_dict["event_risk"] = event_risk
+            return out_dict
 
         res = self.bridge.execute(action)
         return {
@@ -601,6 +768,130 @@ class EmpireStrategist:
                 events_out.append(out)
             return {"planet": planet.name, "designation": directive.designation, "outcomes": outcomes}, events_out
 
+        if name == "get_attention":
+            return (
+                build_attention_snapshot(state, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid),
+                events_out,
+            )
+
+        if name == "get_active_events":
+            att = build_attention_snapshot(state, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+            return {
+                "supported": att.get("events_supported", False),
+                "open_event_count": att.get("open_event_count", 0),
+                "events": att.get("pending_events", []),
+                "diagnostic": att.get("events_diagnostic", ""),
+            }, events_out
+
+        if name == "select_event_option":
+            act = Action(
+                turn=state.turn,
+                empire_id=str(state.player_id or eid),
+                kind="select_event_option",
+                payload={
+                    "window_id": args.get("window_id"),
+                    "option_index": int(args.get("option_index", 0)),
+                    "event_key": str(args.get("event_key") or ""),
+                },
+                rationale=str(args.get("rationale") or "select event option"),
+                actor="llm_strategist",
+            )
+            out = self.submit_action(
+                act,
+                summary=f"事件选项 win={args.get('window_id')} opt={args.get('option_index')}",
+                source="llm",
+            )
+            events_out.append(out)
+            return out, events_out
+
+        if name == "run_until":
+            res = run_until_loop(
+                self.bridge,
+                knowledge=self.knowledge,
+                guard=self.guard,
+                days=int(args["days"]) if args.get("days") is not None else None,
+                until_date=str(args["until_date"]) if args.get("until_date") else None,
+                speed=int(args["speed"]) if args.get("speed") is not None else None,
+                max_seconds=float(args.get("max_seconds") or 30.0),
+            )
+            events_out.append(res)
+            return res, events_out
+
+        if name == "get_campaign_deltas":
+            cid = derive_campaign_id(raw_state, eid)
+            return self.journal.recent_deltas(campaign_id=cid, limit=int(args.get("limit") or 30)), events_out
+
+        if name == "get_galactic_community":
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_galactic_community", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge), events_out
+            return {"supported": False, "diagnostic": "project_galactic_community not yet available"}, events_out
+
+        if name == "get_diplomacy":
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_diplomacy_and_federations", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge), events_out
+            emp = state.empires.get(eid)
+            return {
+                "supported": False,
+                "incoming_actions": list(emp.incoming_actions) if emp else [],
+                "agreements": list(emp.agreements) if emp else [],
+                "relations": list(emp.relations) if emp else [],
+            }, events_out
+
+        if name == "get_fleets_wars":
+            from . import projection as proj_mod
+
+            fn = getattr(proj_mod, "project_fleets_and_wars", None)
+            if callable(fn):
+                return fn(state, eid, knowledge=self.knowledge), events_out
+            emp = state.empires.get(eid)
+            return {
+                "supported": False,
+                "fleets": [f.__dict__ for f in emp.fleets.values()] if emp else [],
+                "wars": list(state.wars or []),
+            }, events_out
+
+        if name == "queue_buildable":
+            b_kind = str(args.get("kind") or "building")
+            kind_map = {
+                "building": "queue_building",
+                "district": "queue_district",
+                "zone": "queue_zone",
+                "blocker": "clear_blocker",
+                "ship": "queue_ship",
+                "starbase_module": "queue_starbase_module",
+                "starbase_building": "queue_starbase_building",
+                "starbase_upgrade": "upgrade_starbase",
+            }
+            payload = dict(args)
+            payload["key"] = str(args.get("key") or "")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=kind_map.get(b_kind, "queue_building"),
+                planet_id=str(args["planet_id"]) if args.get("planet_id") else None,
+                payload=payload,
+                rationale=str(args.get("rationale") or f"queue_buildable {b_kind}"),
+                actor="llm_strategist",
+            )
+            if args.get("dry_run"):
+                res = self.bridge.execute(act)
+                return {"dry_run": True, "ok": res.ok, "detail": res.detail}, events_out
+            out = self.submit_action(act, summary=f"建造 {b_kind}:{args.get('key')}", source="llm")
+            events_out.append(out)
+            return out, events_out
+
+        if name == "dry_run_action":
+            fn = getattr(self.bridge, "dry_run_command", None)
+            if callable(fn):
+                return fn(str(args.get("command_class") or ""), dict(args.get("fields") or {})), events_out
+            return {"valid": False, "command": str(args.get("command_class") or ""), "reason": "dry_run_command_unavailable"}, events_out
+
         if name == "propose_empire_action":
             act = Action(
                 turn=state.turn,
@@ -639,6 +930,12 @@ class EmpireStrategist:
             ctx_line = f"\n用户当前打开的子窗口上下文：{json.dumps(ui_context, ensure_ascii=False)}"
 
         self.chat_history.append({"role": "user", "content": user_message})
+        campaign_id = derive_campaign_id(raw_state, eid)
+        try:
+            self.journal.record_snapshot(raw_state, eid)
+            self.journal.record_user_intent(campaign_id, sanitize_ai_reply(user_message))
+        except Exception:
+            pass
         client = self._get_client()
 
         tool_traces: List[Dict[str, Any]] = []
@@ -667,6 +964,24 @@ class EmpireStrategist:
             )
 
         playbook_block = compile_playbook_prompt(self.playbooks_enabled, self.ui_language)
+        delta_lines = []
+        intent_lines = []
+        try:
+            for d in self.journal.recent_deltas(campaign_id, limit=8):
+                delta_lines.append(f"- [{d.get('date')}] {d.get('kind')}: {d.get('summary')}")
+            for it in self.journal.load_user_intents(campaign_id, limit=6):
+                intent_lines.append(f"- {sanitize_ai_reply(it.get('text') or '')}")
+        except Exception:
+            pass
+        journal_block = ""
+        if delta_lines or intent_lines:
+            parts = []
+            if delta_lines:
+                parts.append("近期局势变化日志：\n" + "\n".join(delta_lines))
+            if intent_lines:
+                parts.append("用户近期意图备忘（已脱敏易变数值）：\n" + "\n".join(intent_lines))
+            journal_block = "\n\n" + "\n\n".join(parts)
+
         lang_rule = (
             "Respond clearly and concisely in English."
             if self.ui_language.startswith("en")
@@ -690,6 +1005,7 @@ class EmpireStrategist:
             "6. 所有游戏操作只使用玩家合法的原生 UI 指令；若启动台本身发现 bug 或缺失功能，可先调用 `inspect_console_code` / `search_console_code` 查明原因，再调用 `propose_self_evolution`（会暂停游戏并提交 diff 等待用户批准）。\n"
             "7. 遇到事件或机制问题，主动调用 `lookup_event_script` 和/或 `search_stellaris_wiki` 查证。\n"
             f"8. {lang_rule}"
+            + journal_block
             + (f"\n\n{playbook_block}" if playbook_block else "")
         )
 
@@ -715,12 +1031,22 @@ class EmpireStrategist:
                         "summary": _summarize_tool_result(tc.name, result),
                     }
                 )
+                tool_text = json.dumps(result, ensure_ascii=False)[:6000]
+                try:
+                    cur_raw = self._read_shared()
+                    cur_masked = apply_fog_of_war(cur_raw, cur_raw.player_id)
+                    att = build_attention_snapshot(cur_masked, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+                    note = format_attention_note(att)
+                    if note:
+                        tool_text = f"{tool_text}\n\n{note}"
+                except Exception:
+                    pass
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
-                        "content": json.dumps(result, ensure_ascii=False)[:6000],
+                        "content": tool_text,
                     }
                 )
         else:

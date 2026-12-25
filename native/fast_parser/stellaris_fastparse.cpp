@@ -91,6 +91,62 @@ inline bool is_wanted_country_subkey(std::string_view key) {
         "relics",
         "owned_leaders",
         "ruler",
+        "federation",
+        "fleet_template_manager",
+        "diplo_weight",
+        "diplomatic_weight",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_fleet_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "name",
+        "owner",
+        "ships",
+        "military_power",
+        "civilian",
+        "fleet_stance",
+        "ground_support_stance",
+        "ship_class",
+        "movement_manager",
+        "combat",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_fleet_mm_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "coordinate",
+        "state",
+        "orbit",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_starbase_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "level",
+        "type",
+        "modules",
+        "buildings",
+        "build_queue",
+        "shipyard_build_queue",
+        "station",
+        "system",
+        "owner",
+        "construction_type",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_fleet_template_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "fleet",
+        "home_base",
+        "fleet_template_design",
+        "fleet_size",
+        "all_queued",
     };
     return kKeep.find(key) != kKeep.end();
 }
@@ -327,6 +383,34 @@ struct Parser {
                     skip_value();
                     continue;
                 }
+                if (depth_mode == 13 && !is_wanted_fleet_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 14 && !is_wanted_fleet_mm_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 15 && key != "coordinate") {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 16 && key != "starbases") {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 18 && !is_wanted_starbase_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 19 && key == "astral_rift_event_pool") {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 21 && !is_wanted_fleet_template_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
                 if (!first) out.push_back(',');
                 first = false;
                 out.push_back('[');
@@ -341,6 +425,12 @@ struct Parser {
                     else if (depth_mode == 6 && key == "queue_mgr") next_mode = 7;
                     else if (depth_mode == 8) next_mode = 9;
                     else if (depth_mode == 10) next_mode = 11;
+                    else if (depth_mode == 12) next_mode = 13;
+                    else if (depth_mode == 13 && key == "movement_manager") next_mode = 14;
+                    else if (depth_mode == 13 && key == "combat") next_mode = 15;
+                    else if (depth_mode == 16 && key == "starbases") next_mode = 17;
+                    else if (depth_mode == 17) next_mode = 18;
+                    else if (depth_mode == 20) next_mode = 21;
                     if (!parse_block_contents(next_mode)) return false;
                 } else if (read_token(val, is_str)) {
                     append_json_escaped(out, val);
@@ -398,6 +488,10 @@ struct Parser {
                 else if (key == "construction") mode = 6;
                 else if (key == "leaders") mode = 8;
                 else if (key == "pop_factions") mode = 10;
+                else if (key == "fleet") mode = 12;
+                else if (key == "starbase_mgr") mode = 16;
+                else if (key == "astral_rifts") mode = 19;
+                else if (key == "fleet_template") mode = 20;
                 if (!parse_block_contents(mode)) return false;
             } else if (read_token(val, is_str)) {
                 append_json_escaped(out, val);

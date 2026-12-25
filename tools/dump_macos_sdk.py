@@ -37,6 +37,7 @@ DEFAULT_BINARY = (
 )
 
 TARGET_COMMANDS = [
+    # Core economy, research, events, diplomacy, leaders, speed
     "CAddEdictCommand",
     "CRemoveEdictCommand",
     "CSetPolicyCommand",
@@ -70,6 +71,51 @@ TARGET_COMMANDS = [
     "CEarlyFinishAgendaCommand",
     "CActivateRelicCommand",
     "CIncreasePlanetaryAscensionTierCommand",
+    # Queue / Building / District / Starbase
+    "CRemoveBuildableFromQueueCommand",
+    "CDestroyBuildingCommand",
+    "CDestroyDistrictCommand",
+    "CDowngradeBuildingCommand",
+    "CDismantleStarbaseComponentCommand",
+    "CDowngradeStarbaseCommand",
+    # Galactic Community
+    "CJoinCommunityCommand",
+    "CLeaveCommunityCommand",
+    "CProposeResolutionCommand",
+    "CSupportProposedResolutionCommand",
+    "COpposeProposedResolutionCommand",
+    "CAbstainProposedResolutionCommand",
+    "CWithdrawProposedResolutionCommand",
+    "CVetoResolutionCommand",
+    "CFreezeResolutionCommand",
+    "CEndSenateSessionCommand",
+    "CBorrowDiploWeightForResolutionCommand",
+    # Fleet / War / Claims
+    "CAddSystemClaimCommand",
+    "CRemoveSystemClaimCommand",
+    "CMergeFleetsCommand",
+    "CFleetUpgradeDesignCommand",
+    "CFleetCancelOrdersCommand",
+    "CFleetOrbitPlanetCommand",
+    "CFleetFlyToCoordinatesCommand",
+    "CFleetSurveyDepositHolderCommand",
+    "CFleetBuildOrbitalStationCommand",
+    "CFleetColonizePlanetCommand",
+    "CFleetResearchAnomaliesCommand",
+    "CFleetLandArmiesCommand",
+    "CSetFleetGroundSupportStanceCommand",
+    # Diplo / Leader / Faction / Vassal
+    "CAssignLeaderCommand",
+    "CAddTraitFromPoolCommand",
+    "CExecuteFactionActionCommand",
+    "CDiploActionVoteCommand",
+    "CDiploActionSetDefenderWarGoalCommand",
+    "CCreateVassalCommand",
+    # SpecialProject / Artifact / Astral
+    "CResearchSpecialProjectCommand",
+    "CCancelResearchSpecialProjectCommand",
+    "CArtifactActionCommand",
+    "CActivateAstralActionCommand",
 ]
 
 # Known verified engine globals & functions for Stellaris Corona Borealis v4.6.2 (9281) arm64
@@ -81,12 +127,42 @@ VERIFIED_GLOBALS = {
     "kGalObjPoolPtr": 0x035AA848,
     "kFleetPoolPtr": 0x035AA650,
     "kPdxStringVtable": 0x0329A360,
+    # Verified CDatabase<T>* singletons (resolved from RTTI vtable -> ctor -> lazy getter)
     "kTechnologyDBPtr": 0x035AAA58,
     "kPolicyDBPtr": 0x035ABC10,
     "kColonyTypeDBPtr": 0x035AC550,
     "kTraditionDBPtr": 0x035AABC0,
     "kAscPerkDBPtr": 0x035AABD0,
     "kDecisionDBPtr": 0x035AC548,
+    "kBuildingTypeDBPtr": 0x035AAE40,
+    "kDistrictTypeDBPtr": 0x035AB628,
+    "kZoneTypeDBPtr": 0x035AB648,
+    "kStrategicResourceDBPtr": 0x035AA0C0,
+    "kStarbaseBuildingDBPtr": 0x035B02E8,
+    "kStarbaseModuleDBPtr": 0x035B02E0,
+    "kStarbaseLevelTypeDBPtr": 0x035ACAE0,
+    "kResolutionTypeDBPtr": 0x035AC010,
+    "kRelicsDBPtr": 0x035ABC80,
+    "kDiploActionTypeDBPtr": 0x035AA248,
+    "kWarGoalTypeDBPtr": 0x035AB670,
+    "kFederationLawDBPtr": 0x035AFA38,
+}
+
+VERIFIED_VTABLES = {
+    "CEventWindow": 0x033D3CC0,
+    "CStartScreenWindow": 0x03452F68,
+    "CAnomalyWindow": 0x033A8728,
+    "CFirstContactView": 0x033D7A58,
+    "CInGameIdler": 0x032AABF8,
+    "CBuildableArmy": 0x0337FC48,
+    "CBuildableBuilding": 0x03381DB0,
+    "CBuildableDistrict": 0x033826E8,
+    "CBuildableZone": 0x03382998,
+    "CBuildableClearDepositBlocker": 0x03382BE0,
+    "CBuildableShip": 0x03383EF0,
+    "CBuildableStarbaseModule": 0x03385148,
+    "CBuildableStarbaseBuilding": 0x03384FC0,
+    "CBuildableStarbaseUpgrade": 0x033852A8,
 }
 
 VERIFIED_FUNCTIONS = {
@@ -97,6 +173,11 @@ VERIFIED_FUNCTIONS = {
     "ConsoleCmdMgrCreate": 0x0271F92C,
     "ConsoleCmdMgrExecute": 0x0271FEF4,
     "OperatorNew": 0x02BDBA6C,
+    "EventOptionPostSelection": 0x0160EC80,
+    "SelectEventOptionCmdCtor": 0x0050F130,
+    "SelectEventOptionCmdCopyCtor": 0x0050F248,
+    "BuildableBaseSlot3": 0x001E228C,
+    "BuildableBaseSlot4": 0x001E2348,
 }
 
 VERIFIED_OFFSETS = {
@@ -107,6 +188,9 @@ VERIFIED_OFFSETS = {
     "kIdlerExiting": 0xA48,
     "kGameStateSubTick": 0x08,
     "kGameStateNumPlayers": 0x24,
+    "kGameStateDate": 0xB8,
+    "kDateEpochTicks": 43800000,
+    "kDateTicksPerYear": 8640,
 }
 
 
@@ -406,6 +490,7 @@ def dump_sdk(binary_path: Path) -> Dict[str, object]:
         "text_vmaddr": hex(text_vmaddr),
         "total_command_rtti_count": len(all_cmd_names),
         "globals": {k: hex(v) for k, v in VERIFIED_GLOBALS.items()},
+        "vtables": {k: hex(v) for k, v in VERIFIED_VTABLES.items()},
         "functions": {k: hex(v) for k, v in VERIFIED_FUNCTIONS.items()},
         "offsets": {k: hex(v) for k, v in VERIFIED_OFFSETS.items()},
         "commands": vt_by_cmd,
@@ -443,6 +528,13 @@ def emit_cpp_header(sdk: Dict[str, object]) -> str:
         lines.append(f"inline constexpr uintptr_t {name} = 0x{val:08x}ULL;")
     lines += [
         "} // namespace glob",
+        "",
+        "namespace vt {",
+    ]
+    for name, val in VERIFIED_VTABLES.items():
+        lines.append(f"inline constexpr uintptr_t {name} = 0x{val:08x}ULL;")
+    lines += [
+        "} // namespace vt",
         "",
         "namespace fn {",
     ]
