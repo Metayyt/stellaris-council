@@ -174,6 +174,13 @@ class Empire:
     visible_fleet_ids: List[str] = field(default_factory=list)
     intel_by_country: Dict[str, float] = field(default_factory=dict)
     first_contact_count: int = 0
+    # Stellaris 4.6.2 schedule, agenda & queue telemetry (strictly private to owner)
+    council_agenda: Dict[str, Any] = field(default_factory=dict)
+    policy_cooldowns: Dict[str, str] = field(default_factory=dict)
+    focus_cards: List[Dict[str, Any]] = field(default_factory=list)
+    incoming_actions: List[Dict[str, Any]] = field(default_factory=list)
+    first_contacts: List[Dict[str, Any]] = field(default_factory=list)
+    build_queues: List[Dict[str, Any]] = field(default_factory=list)
 
     def planet(self, planet_id: str) -> Planet:
         if planet_id not in self.planets:

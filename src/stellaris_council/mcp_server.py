@@ -29,6 +29,7 @@ from .models import Action, PlanetDirective
 from .pdx_launcher import launch_paradox_launcher
 from .probe import detect_game_dir, probe_install
 from .process_inspector import inspect_live_processes
+from .projection import project_schedule_and_agenda
 from .save_adapter import game_state_from_save
 from .savefile import find_bundled_save, read_save_fast
 from .views import empire_view, player_view, planet_view, state_view
@@ -133,7 +134,9 @@ class McpServer:
         self.tools = self._tool_definitions()
 
     def _masked_state(self):
-        raw = self.store.state()
+        bridge = getattr(self.store, "bridge", None)
+        fn = getattr(bridge, "observe_shared", None) if bridge is not None else None
+        raw = fn() if callable(fn) else self.store.state()
         if self.strict_fog:
             return apply_fog_of_war(raw, raw.player_id)
         return raw
@@ -337,6 +340,18 @@ class McpServer:
             if self.strategist is None:
                 return {"doctrine_text": "", "execution_mode": "read_only"}
             return self.strategist.doctrine.as_dict()
+        if name == "get_schedule_and_agenda":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            bi = self.store.bridge.bridge_info() if self.store.bridge is not None else {}
+            pend = [p.as_dict() for p in self.strategist.pending_actions.values()] if self.strategist else []
+            return project_schedule_and_agenda(
+                state,
+                eid,
+                knowledge=self.knowledge,
+                pending_actions=pend,
+                bridge_info=bi,
+            )
 
         # ---- Control tools (only when allow_control=True) ----
         if name == "set_governing_doctrine":
@@ -347,9 +362,33 @@ class McpServer:
                 strat.doctrine.execution_mode = str(arguments["execution_mode"])
             return {"ok": True, "doctrine": strat.doctrine.as_dict()}
 
+        if name == "set_council_agenda":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            op = str(arguments.get("action") or "launch")
+            if op == "finish":
+                kind, payload = "finish_agenda", {}
+            elif op == "early_finish":
+                kind, payload = "early_finish_agenda", {}
+            else:
+                ag = str(arguments.get("agenda") or "").strip()
+                if not ag:
+                    raise ValueError("action='launch' requires agenda key")
+                kind, payload = "set_council_agenda", {"agenda": ag}
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind=kind,
+                payload=payload,
+                rationale=str(arguments.get("rationale") or f"MCP council agenda {op}"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"agenda {op}", source="mcp")
+
         if name == "apply_planet_directive":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             pid = str(arguments["planet_id"])
             emp = state.empires[eid]
@@ -368,7 +407,7 @@ class McpServer:
 
         if name == "queue_planet_construction":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             kind_raw = str(arguments["kind"])
             if kind_raw == "building":
@@ -390,7 +429,7 @@ class McpServer:
 
         if name == "set_policy":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             act = Action(
                 turn=state.turn,
@@ -404,7 +443,7 @@ class McpServer:
 
         if name == "toggle_edict":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             enable = bool(arguments.get("enable", True))
             act = Action(
@@ -419,7 +458,7 @@ class McpServer:
 
         if name == "select_research":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             act = Action(
                 turn=state.turn,
@@ -433,7 +472,7 @@ class McpServer:
 
         if name == "enact_planet_decision":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             act = Action(
                 turn=state.turn,
@@ -448,7 +487,7 @@ class McpServer:
 
         if name == "activate_tradition_or_perk":
             strat = self._require_control()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(arguments.get("empire_id") or state.player_id or "0")
             tk = str(arguments["kind"])
             if tk == "tradition":
@@ -472,7 +511,7 @@ class McpServer:
             op = str(arguments["action"])
             if op == "sync":
                 return strat.bridge.sync_live_snapshot()
-            state = self.store.state()
+            state = self._masked_state()
             eid = str(state.player_id or "0")
             if op in ("pause", "resume"):
                 act = Action(
@@ -689,6 +728,15 @@ class McpServer:
                 "description": "Return the standing governing doctrine and execution mode.",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
+            {
+                "name": "get_schedule_and_agenda",
+                "description": "Return exact player-visible clock, council agenda progress/cooldowns, next election, situations, current research, incoming diplomatic offers, build queues, first contacts, focus cards, policy cooldowns, and trade deal schedule.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
         ]
 
         if self.allow_control:
@@ -703,6 +751,21 @@ class McpServer:
                                 "doctrine_text": {"type": "string"},
                                 "execution_mode": {"type": "string", "enum": ["advise", "semi_auto", "full_auto"]},
                             },
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "set_council_agenda",
+                        "description": "Launch, finish, or early-finish a Council Agenda via native engine commands.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "action": {"type": "string", "enum": ["launch", "finish", "early_finish"]},
+                                "agenda": {"type": "string"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["action"],
                             "additionalProperties": False,
                         },
                     },

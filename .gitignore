@@ -23,6 +23,7 @@ game_data/
 
 # Built native artifacts & runtime launcher profile
 native/macos_bridge/build/
+native/fast_parser/build/
 Stellaris Council.app/
 runtime/
 *.dylib

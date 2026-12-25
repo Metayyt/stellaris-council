@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .native_bridge import MacSocketClient
 
 USER_DATA_DIR = Path.home() / "Documents" / "Paradox Interactive" / "Stellaris"
+_PROC_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_PROC_CACHE_TTL = 2.5
 
 
 def _run(cmd: List[str], timeout: float = 3.0) -> str:
@@ -36,8 +39,18 @@ def _read_tail(path: Path, lines: int = 12) -> List[str]:
         return []
 
 
-def inspect_live_processes(sock_path: Optional[Path] = None) -> Dict[str, Any]:
+def inspect_live_processes(
+    sock_path: Optional[Path] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
     """Inspect running Stellaris/Launcher processes, loaded dylibs, and IPC status."""
+    cache_key = str(sock_path or "")
+    now = time.monotonic()
+    if not force and cache_key in _PROC_CACHE:
+        ts, cached = _PROC_CACHE[cache_key]
+        if (now - ts) < _PROC_CACHE_TTL:
+            return dict(cached)
+
     ps_out = _run(["ps", "-axo", "pid,ppid,etime,rss,command"], timeout=4.0)
     stellaris_procs: List[Dict[str, Any]] = []
     launcher_procs: List[Dict[str, Any]] = []
@@ -136,7 +149,7 @@ def inspect_live_processes(sock_path: Optional[Path] = None) -> Dict[str, Any]:
         diagnosis = "当前未检测到运行中的群星或 Paradox 启动器进程。"
         recommended = "点击「打开 Paradox 启动器（挂载注入桥）」即可通过官方启动器进入游戏并自动挂载注入桥。"
 
-    return {
+    result = {
         "state": state_code,
         "bridge_connected": bool(ping and ping.get("mode") == "active"),
         "bridge_ping": ping,
@@ -149,6 +162,8 @@ def inspect_live_processes(sock_path: Optional[Path] = None) -> Dict[str, Any]:
         "diagnosis": diagnosis,
         "recommended_action": recommended,
     }
+    _PROC_CACHE[cache_key] = (now, result)
+    return dict(result)
 
 
 def export_console_commands(

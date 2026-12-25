@@ -43,14 +43,33 @@ trademark of Paradox Interactive AB.
   parameterized localisation (`simp_chinese` + `english` fallback), galaxy
   hyperlane map & chokepoint analyzer (`galaxy.py`), and AI empire behavioral
   profiler.
-- **Strict Fog-of-War & Intel anti-cheat filter** (`fog_of_war.py`) hiding
-  unexplored deep-space systems, masking `sensor_fringe` systems, omitting
-  uncontacted empires, removing hidden `delayed_event` timers, and gating AI
-  stockpiles, tech alternatives, and exact power floats below `intel 90`.
+- **Native C++17 fast save parser** (`native/fast_parser/libstellaris_fastparse.dylib`)
+  + lazy `ClausewitzBlock` indexing + disk caches for localisation & local game
+  scripts (~19x faster end-to-end loading on 54 MB Stellaris 4.6.2 saves).
+- **Strict 1:1 Player–LLM–MCP Parity & Fog-of-War** (`fog_of_war.py`,
+  `projection.py`) hiding unexplored systems, uncontacted empires, uncontacted
+  wars/relations, hidden timers, AI stockpiles/tech, and exact power floats
+  below `intel 90`, while exposing the exact player-visible **Schedule & Council
+  Agenda** view (`council_agenda`, `situations`, `current_research`,
+  `incoming_actions`, `build_queues`, `first_contacts`, `focus_cards`,
+  `policy_cooldowns`, `trade_deal_schedule`).
+- **Native player-legal engine commands** (`CPauseGame`, `CSetPolicyCommand`,
+  `CResearchTechnologyCommand`, `CSetColonyTypeCommand`,
+  `CSetCouncilAgendaCommand`, `CFinishAgendaCommand`,
+  `CEarlyFinishAgendaCommand`, `CAddEdictCommand`, `CRemoveEdictCommand`,
+  `CCountryActivateTraditionCommand`, `CCountryActivateAscensionPerkCommand`)
+  with real `IsValid()` enforcement (`player_legal_only=True` refuses console
+  cheat fallbacks for the player empire).
 - **Native macOS Desktop App** (`Stellaris Council.app`, built via `make app`
-  or `stellaris-council build-app`) wrapping the Daylight Chancellery Web
-  Console (`#EDF1F7` / `#FFFFFF` + Prussian astronomical indigo star chart)
-  with live process diagnostics (`process_inspector.py`).
+  or `stellaris-council build-app`) with Daylight Chancellery UI, **native
+  macOS `SFSpeechRecognizer` voice input** (`AVAudioEngine`, preferring
+  on-device recognition), a voice/natural-language steering bar on **every**
+  sub-window, live process diagnostics (`process_inspector.py`), and a new
+  **「议程与日程」** tab.
+- **Native LLM binding presets & live connectivity tester** (`llm_client.py`):
+  one-click cards for **Google Gemini**, **OpenAI GPT**, **DeepSeek**,
+  **通义千问 Qwen**, **OpenRouter**, **本地 Ollama**, and custom endpoints —
+  just paste an API Key, refresh models, and click **测试连通性**.
 - **Official Paradox Launcher integration** (`pdx_launcher.py`,
   `open-launcher` via `--pdxlGameDir`) staging a read-only symlink profile
   under `runtime/pdxl_profile/` without touching `stellaris.app`, preserving

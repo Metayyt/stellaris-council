@@ -11,7 +11,9 @@ Allows the LLM strategist to:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -21,6 +23,8 @@ from typing import Any, Dict, List, Optional
 from .localisation import Localisation
 from .probe import detect_game_dir
 from .savefile import ClausewitzBlock, parse_clausewitz
+
+_KB_CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "runtime" / "cache"
 
 _EVENT_ID_RE = re.compile(r"^\s*id\s*=\s*([A-Za-z0-9_.\-]+)", re.M)
 _RISK_KEYWORDS = (
@@ -106,7 +110,82 @@ class LocalGameKnowledge:
         self._policies: Optional[Dict[str, Dict[str, Any]]] = None
         self._edicts: Optional[Dict[str, Dict[str, Any]]] = None
         self._techs: Optional[Dict[str, Dict[str, Any]]] = None
+        self._agendas: Optional[Dict[str, Dict[str, Any]]] = None
         self._event_cache: Dict[str, Dict[str, Any]] = {}
+        self._disk_loaded = False
+
+    def _catalog_cache_path(self) -> Optional[Path]:
+        if self.game_dir is None or not self.game_dir.is_dir():
+            return None
+        file_count = 0
+        max_mtime = 0
+        for sub in ("policies", "edicts", "technology", "council_agendas"):
+            d = self.game_dir / "common" / sub
+            if not d.is_dir():
+                continue
+            for p in d.glob("*.txt"):
+                file_count += 1
+                try:
+                    st = p.stat()
+                    if st.st_mtime_ns > max_mtime:
+                        max_mtime = st.st_mtime_ns
+                except OSError:
+                    pass
+        sig = hashlib.sha1(
+            f"{self.game_dir.resolve()}|{self.language}|{file_count}|{max_mtime}".encode("utf-8")
+        ).hexdigest()[:16]
+        return _KB_CACHE_DIR / f"kb_{sig}.json"
+
+    def _ensure_disk_cache_loaded(self) -> None:
+        if self._disk_loaded:
+            return
+        self._disk_loaded = True
+        cp = self._catalog_cache_path()
+        if cp is None or not cp.is_file():
+            return
+        try:
+            data = json.loads(cp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                if isinstance(data.get("policies"), dict):
+                    self._policies = data["policies"]
+                if isinstance(data.get("edicts"), dict):
+                    self._edicts = data["edicts"]
+                if isinstance(data.get("techs"), dict):
+                    self._techs = data["techs"]
+                if isinstance(data.get("agendas"), dict):
+                    self._agendas = data["agendas"]
+        except Exception:
+            pass
+
+    def _save_disk_cache(self) -> None:
+        if (
+            self._policies is None
+            or self._edicts is None
+            or self._techs is None
+            or self._agendas is None
+        ):
+            return
+        cp = self._catalog_cache_path()
+        if cp is None:
+            return
+        try:
+            _KB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = cp.with_suffix(f".tmp.{os.getpid()}")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "policies": self._policies,
+                        "edicts": self._edicts,
+                        "techs": self._techs,
+                        "agendas": self._agendas,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp, cp)
+        except OSError:
+            pass
 
     def _localisation(self) -> Optional[Localisation]:
         if self._loc is None and self.game_dir is not None and self.game_dir.is_dir():
@@ -120,6 +199,7 @@ class LocalGameKnowledge:
         return loc.resolve(key, fallback or key) or (fallback or key)
 
     def policies(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
         if self._policies is not None:
             return self._policies
         result: Dict[str, Dict[str, Any]] = {}
@@ -170,9 +250,11 @@ class LocalGameKnowledge:
                         "source": path.name,
                     }
         self._policies = result
+        self._save_disk_cache()
         return result
 
     def edicts(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
         if self._edicts is not None:
             return self._edicts
         result: Dict[str, Dict[str, Any]] = {}
@@ -216,9 +298,11 @@ class LocalGameKnowledge:
                     "source": path.name,
                 }
         self._edicts = result
+        self._save_disk_cache()
         return result
 
     def technologies(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
         if self._techs is not None:
             return self._techs
         result: Dict[str, Dict[str, Any]] = {}
@@ -248,6 +332,45 @@ class LocalGameKnowledge:
                     "prerequisites": prereqs,
                 }
         self._techs = result
+        self._save_disk_cache()
+        return result
+
+    def agendas(self) -> Dict[str, Dict[str, Any]]:
+        """Index Stellaris 4.x ``common/council_agendas/*.txt`` read-only."""
+        self._ensure_disk_cache_loaded()
+        if self._agendas is not None:
+            return self._agendas
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._agendas = result
+            return result
+        folder = self.game_dir / "common" / "council_agendas"
+        if not folder.is_dir():
+            self._agendas = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for ag_key, ablk in blk.entries:
+                if not ag_key or not isinstance(ablk, ClausewitzBlock) or ag_key.startswith("@"):
+                    continue
+                fin_mod = ablk.get_block("finish_modifier")
+                modifiers = (
+                    {k: v for k, v in fin_mod.entries if k and isinstance(v, str)}
+                    if fin_mod
+                    else {}
+                )
+                result[ag_key] = {
+                    "key": ag_key,
+                    "label": self._loc_text(f"council_{ag_key}_name", self._loc_text(ag_key, ag_key)),
+                    "agenda_cost": ablk.scalar("agenda_cost") or "",
+                    "agenda_cooldown": ablk.scalar("agenda_cooldown") or "",
+                    "finish_modifier": modifiers,
+                    "source": path.name,
+                }
+        self._agendas = result
+        self._save_disk_cache()
         return result
 
     def lookup_event(self, event_id: str) -> Dict[str, Any]:

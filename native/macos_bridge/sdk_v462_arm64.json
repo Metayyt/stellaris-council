@@ -278,6 +278,28 @@
       "token": 12603,
       "vtable_rva": 53161424
     },
+    "CEarlyFinishAgendaCommand": {
+      "alloc_size": 32,
+      "factory_rva": 1463996,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CEarlyFinishAgendaCommand",
+      "slot_clone": 1463996,
+      "slot_dtor_del": 1463984,
+      "slot_execute": 1369228,
+      "slot_get_type": 1463988,
+      "slot_is_valid": 1369988,
+      "slot_write_members": 1369940,
+      "token": 14892,
+      "vtable_rva": 53138488
+    },
     "CEnactDecisionCommand": {
       "alloc_size": 56,
       "factory_rva": 1814092,
@@ -306,6 +328,28 @@
       "slot_write_members": 1787128,
       "token": 11176,
       "vtable_rva": 53180112
+    },
+    "CFinishAgendaCommand": {
+      "alloc_size": 32,
+      "factory_rva": 1463892,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CFinishAgendaCommand",
+      "slot_clone": 1463892,
+      "slot_dtor_del": 1463880,
+      "slot_execute": 1368452,
+      "slot_get_type": 1463884,
+      "slot_is_valid": 1368872,
+      "slot_write_members": 1368824,
+      "token": 11071,
+      "vtable_rva": 53138280
     },
     "CFireLeaderCommand": {
       "alloc_size": 40,
@@ -465,6 +509,28 @@
       "slot_write_members": 1415900,
       "token": 14234,
       "vtable_rva": 53152232
+    },
+    "CPauseGame": {
+      "alloc_size": 80,
+      "factory_rva": 14581132,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 27,
+          "token_hex": "0x001b"
+        }
+      ],
+      "name": "CPauseGame",
+      "slot_clone": 14581100,
+      "slot_dtor_del": 14581004,
+      "slot_execute": 14579508,
+      "slot_get_type": 14581092,
+      "slot_is_valid": 14579800,
+      "slot_write_members": 14579540,
+      "token": 16432,
+      "vtable_rva": 53981120
     },
     "CReinforceFleetCommand": {
       "alloc_size": 40,
@@ -661,6 +727,35 @@
       "token": 11036,
       "vtable_rva": 53180736
     },
+    "CSetCouncilAgendaCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1466628,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 72,
+          "offset_hex": "0x48",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 27,
+          "token_hex": "0x001b"
+        }
+      ],
+      "name": "CSetCouncilAgendaCommand",
+      "slot_clone": 1466596,
+      "slot_dtor_del": 1466500,
+      "slot_execute": 1387312,
+      "slot_get_type": 1466588,
+      "slot_is_valid": 1387676,
+      "slot_write_members": 1388220,
+      "token": 12139,
+      "vtable_rva": 53140984
+    },
     "CSetPolicyCommand": {
       "alloc_size": 56,
       "factory_rva": 1466908,
@@ -752,13 +847,18 @@
     "SplitConsoleLine": "0x1e1814"
   },
   "globals": {
+    "kAscPerkDBPtr": "0x35aabd0",
+    "kColonyTypeDBPtr": "0x35ac550",
     "kConsoleCmdMgrPtr": "0x3600738",
     "kCountryPoolPtr": "0x35a9f68",
     "kFleetPoolPtr": "0x35aa650",
     "kGalObjPoolPtr": "0x35aa848",
     "kGameStatePtr": "0x35f81f8",
     "kInGameIdlerPtr": "0x35f81e0",
-    "kPdxStringVtable": "0x329a360"
+    "kPdxStringVtable": "0x329a360",
+    "kPolicyDBPtr": "0x35abc10",
+    "kTechnologyDBPtr": "0x35aaa58",
+    "kTraditionDBPtr": "0x35aabc0"
   },
   "lc_uuid": "7187791D-5227-3B7C-A4D1-E39760ED1DA2",
   "offsets": {

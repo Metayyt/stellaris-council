@@ -1,3 +1,4 @@
+import http.server
 import json
 import os
 import socket
@@ -13,14 +14,28 @@ from stellaris_council.demo import build_demo_state
 from stellaris_council.economy_guard import EconomyAndTradeGuard
 from stellaris_council.fog_of_war import apply_fog_of_war, has_fog_telemetry
 from stellaris_council.knowledge import LocalGameKnowledge
+from stellaris_council.llm_client import (
+    LLMClient,
+    LLMConfig,
+    PROVIDER_PRESETS,
+    _sanitize_schema_for_gemini,
+)
 from stellaris_council.localisation import Localisation
 from stellaris_council.mcp_server import McpServer, StateStore
 from stellaris_council.models import Action, Empire, GameState, Persona, Planet, StarSystem, TradeDeal
 from stellaris_council.native_bridge import NativeMacBridge
 from stellaris_council.pdx_launcher import prepare_pdx_launcher_profile
 from stellaris_council.process_inspector import inspect_live_processes
+from stellaris_council.projection import project_schedule_and_agenda
 from stellaris_council.save_adapter import game_state_from_save
-from stellaris_council.savefile import ClausewitzBlock, SaveFile, parse_clausewitz, read_save_fast, slice_top_level_sections
+from stellaris_council.savefile import (
+    ClausewitzBlock,
+    SaveFile,
+    _parse_sections_native,
+    parse_clausewitz,
+    read_save_fast,
+    slice_top_level_sections,
+)
 from stellaris_council.web_ui import ConsoleApp, create_server
 
 
@@ -350,6 +365,7 @@ class NativeBridgeAndWebUiTest(unittest.TestCase):
         demo.date = "2205.01.01"
         bridge._state = demo
         app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url="", api_key="", model=""))
         server = create_server(app, host="127.0.0.1", port=0)
         port = server.server_address[1]
         t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -542,6 +558,7 @@ class McpControlAndHttpTest(unittest.TestCase):
         demo.date = "2205.01.01"
         bridge._state = demo
         app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url="", api_key="", model=""))
         server = create_server(app, host="127.0.0.1", port=0)
         port = server.server_address[1]
         t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -603,6 +620,232 @@ class PdxLauncherProfileTest(unittest.TestCase):
             self.assertTrue(wrapper.is_file())
             self.assertTrue(os.access(wrapper, os.X_OK))
             self.assertTrue((profile / "common").is_symlink())
+
+
+class FastParserAndParityTest(unittest.TestCase):
+    def test_native_fastparse_matches_python_and_lazy_index(self) -> None:
+        sample = """
+version="Corona Borealis v4.6.2"
+date="2214.04.03"
+unused_big={ a=1 b={ c=2 } }
+country={
+    0={
+        name={ key="太平天国" }
+        ship_names={ "Ignored1" "Ignored2" }
+        active_policies={ { policy="war_philosophy" selected="liberation_wars" date="2200.03.15" } }
+    }
+}
+"""
+        native_blk = _parse_sections_native(sample.encode("utf-8"), {"version", "date", "country"})
+        py_blk = parse_clausewitz(slice_top_level_sections(sample, {"version", "date", "country"}))
+        self.assertIsNotNone(native_blk)
+        self.assertEqual(native_blk.scalar("version"), py_blk.scalar("version"))
+        self.assertEqual(native_blk.scalar("date"), py_blk.scalar("date"))
+        c0_nat = native_blk.get_block("country").get_block("0")
+        self.assertIsNotNone(c0_nat)
+        self.assertIsNone(c0_nat.get("ship_names"))  # whitelisted out
+        self.assertEqual(
+            c0_nat.get_block("active_policies").anonymous_blocks()[0].scalar("policy"),
+            "war_philosophy",
+        )
+
+        # Lazy index works cleanly past >16 entries and preserves last-one-wins
+        big = ClausewitzBlock([(f"k{i}", f"v{i}") for i in range(40)] + [("k5", "override")])
+        self.assertEqual(big.get("k39"), "v39")
+        self.assertEqual(big.get("k5"), "override")
+        self.assertIn("k20", big)
+
+    def test_war_and_relation_fog_and_schedule_parity(self) -> None:
+        player = Empire(
+            id="0",
+            name="Player",
+            persona=Persona("P", "tech", "calm"),
+            visited_systems=["s0"],
+            intel_by_country={"1": 40.0},
+            relations=[
+                {"country": "1", "communications": True, "contact": True},
+                {"country": "9", "communications": False, "contact": False},
+            ],
+            council_agenda={"agenda": "agenda_unlock_slot", "progress": 50.2, "next_election": "2220.07.01", "cooldowns": {}, "positions": []},
+            incoming_actions=[{"action_type": "action_form_non_aggression_pact", "actor": "1", "timeout": "2214.09.30"}],
+            build_queues=[{"queue_id": "q1", "type": "planet", "location_id": "3", "item_count": 1}],
+        )
+        ally = Empire(id="1", name="Known Neighbor", persona=Persona("A", "dip", "warm"))
+        hidden = Empire(id="9", name="Secret Xeno", persona=Persona("H", "iso", "cold"))
+        state = GameState(
+            date="2214.04.03",
+            tick=100,
+            player_id="0",
+            paused=True,
+            speed=2,
+            empires={"0": player, "1": ally, "9": hidden},
+            systems={"s0": StarSystem(id="s0", name="Sol", owner_id="0")},
+            wars=[
+                {"id": "w1", "name": "Visible War", "attackers": ["1"], "defenders": ["9"]},
+                {"id": "w2", "name": "Secret War", "attackers": ["8"], "defenders": ["9"]},
+            ],
+        )
+        masked = apply_fog_of_war(state, "0")
+        self.assertEqual([r["country"] for r in masked.empires["0"].relations], ["1"])
+        self.assertEqual([w["name"] for w in masked.wars], ["Visible War"])
+
+        # Confirm advisor tool matches projection output 1:1
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_no_parity_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        bridge._state = state
+        strat = EmpireStrategist(bridge=bridge, knowledge=LocalGameKnowledge(Path("/tmp/sc_no_kb")))
+        tool_sched, _ = strat._run_tool("get_live_clock_and_schedule", {}, "0")
+        proj_sched = project_schedule_and_agenda(masked, "0", strat.knowledge, bridge_info=bridge.bridge_info())
+        self.assertEqual(tool_sched["council_agenda"]["progress"], proj_sched["council_agenda"]["progress"])
+        self.assertEqual(tool_sched["incoming_actions"], proj_sched["incoming_actions"])
+        self.assertEqual(tool_sched["clock"], proj_sched["clock"])
+
+
+class PlayerLegalNativeCommandsTest(unittest.TestCase):
+    def test_native_commands_and_player_legal_guard(self) -> None:
+        sock_path = f"/tmp/sc_legal_{os.getpid()}.sock"
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+        stop = threading.Event()
+        calls = []
+
+        def loop() -> None:
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                with conn:
+                    raw = conn.recv(4096).decode().strip()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    m = req["method"]
+                    calls.append((m, req.get("params", {})))
+                    if m == "ping":
+                        res = {"pid": 123, "mode": "active", "hooked": True, "supported_commands": 31}
+                    elif m == "get_live_status":
+                        res = {"in_game": True, "paused": False, "speed": 2, "num_players": 1}
+                    elif m == "post_command":
+                        res = {"accepted": True, "command": req["params"]["command_class"], "token": 1}
+                    elif m == "set_paused":
+                        res = {"accepted": True, "paused": req["params"]["paused"], "method": "CPauseGame"}
+                    else:
+                        res = {"accepted": True}
+                    conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": res}) + "\n").encode())
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        try:
+            bridge = NativeMacBridge(
+                sock_path=Path(sock_path),
+                save_path=Path("/tmp/sc_no_such_save.sav"),
+                game_dir=Path("/tmp/sc_no_such_game_dir"),
+                player_legal_only=True,
+            )
+            demo = build_demo_state()
+            demo.player_id = "0"
+            demo.empires["0"] = demo.empires.pop("technocracy")
+            bridge._state = demo
+
+            # Policy, research, council agenda, finish agenda -> all use native post_command
+            self.assertTrue(bridge.execute(Action(0, "0", "set_policy", payload={"policy": "war_philosophy", "option": "liberation_wars"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "select_research", payload={"tech": "tech_mining_1"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "set_council_agenda", payload={"agenda": "agenda_unlock_slot"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "finish_agenda", rationale="t", actor="t")).ok)
+
+            # Cheat-style console fallback MUST be refused for player in player_legal_only mode
+            cheat_res = bridge.execute(Action(0, "0", "queue_building", planet_id="p1", payload={"building": "building_research_lab_1"}, rationale="t", actor="t"))
+            self.assertFalse(cheat_res.ok)
+            self.assertIn("作弊", cheat_res.detail)
+
+            posted = [p["command_class"] for m, p in calls if m == "post_command"]
+            self.assertEqual(
+                posted,
+                [
+                    "CSetPolicyCommand",
+                    "CResearchTechnologyCommand",
+                    "CSetCouncilAgendaCommand",
+                    "CFinishAgendaCommand",
+                ],
+            )
+        finally:
+            stop.set()
+            srv.close()
+            if os.path.exists(sock_path):
+                os.unlink(sock_path)
+
+
+class NativeLlmPresetsAndTestConnectionTest(unittest.TestCase):
+    def test_presets_have_no_claude_and_gemini_schema_sanitized(self) -> None:
+        raw = json.dumps(PROVIDER_PRESETS).lower()
+        self.assertNotIn("claude", raw)
+        self.assertNotIn("anthropic", raw)
+        for pid in ("gemini", "openai", "deepseek", "qwen", "openrouter", "ollama", "custom"):
+            self.assertIn(pid, PROVIDER_PRESETS)
+
+        cleaned = _sanitize_schema_for_gemini(
+            {"type": "object", "additionalProperties": False, "properties": {"a": {"type": "string", "title": "A"}}}
+        )
+        self.assertNotIn("additionalProperties", cleaned)
+        self.assertEqual(cleaned["type"], "OBJECT")
+        self.assertNotIn("title", cleaned["properties"]["a"])
+
+    def test_connectivity_test_openai_and_gemini_mock(self) -> None:
+        class MockLLMHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D102
+                return
+
+            def do_POST(self):  # noqa: N802
+                if "generateContent" in self.path:
+                    resp = {"candidates": [{"content": {"parts": [{"text": "OK"}]}}]}
+                else:
+                    resp = {"choices": [{"message": {"content": "OK"}}]}
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockLLMHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            oa = LLMClient(LLMConfig(preset="openai", provider="openai_compatible", base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="gpt-4.1-mini"))
+            r1 = oa.test_connection()
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["reply_preview"], "OK")
+
+            gm = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url=f"http://127.0.0.1:{port}/v1beta", api_key="AIza-test", model="gemini-2.5-flash"))
+            r2 = gm.test_connection()
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["reply_preview"], "OK")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_ui_assets_have_voice_bar_on_every_tab_and_schedule_tab(self) -> None:
+        ui_dir = Path(__file__).resolve().parent.parent / "src" / "stellaris_council" / "ui"
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        css = (ui_dir / "styles.css").read_text(encoding="utf-8").lower()
+        self.assertNotIn("#070b14", css)
+        self.assertNotIn("#050811", css)
+        for tab_id in ("tab-launcher", "tab-schedule", "tab-map", "tab-economy", "tab-governance", "tab-events", "tab-ai"):
+            idx = html.find(f'id="{tab_id}"')
+            self.assertNotEqual(idx, -1, f"missing {tab_id}")
+            snippet = html[idx : idx + 600]
+            self.assertIn("voice-bar", snippet, f"missing voice-bar in {tab_id}")
+        self.assertIn('id="btnMicChat"', html)
+        self.assertIn('id="btnMicDoctrine"', html)
 
 
 if __name__ == "__main__":

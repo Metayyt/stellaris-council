@@ -7,6 +7,9 @@ in-process caching, and Stellaris 4.x parameterized name blocks such as
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -16,6 +19,7 @@ _DOLLAR_RE = re.compile(r"\$([A-Za-z0-9_.\-]+)\$")
 _FORMAT_CODE_RE = re.compile(r"§[A-Za-z!]|£[A-Za-z0-9_]+£")
 
 _CACHE: Dict[Tuple[str, Tuple[str, ...]], "Localisation"] = {}
+_DISK_CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "runtime" / "cache"
 
 
 class Localisation:
@@ -131,23 +135,58 @@ class Localisation:
         if cached is not None:
             return cached
 
-        entries: Dict[str, str] = {}
-        # Load fallbacks first so primary language overrides them.
+        # Compute lightweight fingerprint from localisation files for persistent disk cache.
+        file_list: List[Tuple[str, Path]] = []
+        max_mtime = 0
         for lang in reversed(langs):
             directory = Path(game_dir) / "localisation" / lang
             if not directory.is_dir():
                 continue
             for path in sorted(directory.rglob("*.yml")):
+                file_list.append((lang, path))
                 try:
-                    text = path.read_text(encoding="utf-8-sig", errors="replace")
+                    st = path.stat()
+                    if st.st_mtime_ns > max_mtime:
+                        max_mtime = st.st_mtime_ns
                 except OSError:
+                    pass
+
+        sig = hashlib.sha1(
+            f"{cache_key[0]}|{','.join(langs)}|{len(file_list)}|{max_mtime}".encode("utf-8")
+        ).hexdigest()[:16]
+        disk_path = _DISK_CACHE_DIR / f"loc_{sig}.json"
+        if disk_path.is_file():
+            try:
+                loaded = json.loads(disk_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded:
+                    loc = cls(loaded)
+                    _CACHE[cache_key] = loc
+                    return loc
+            except Exception:
+                pass
+
+        entries: Dict[str, str] = {}
+        # Load fallbacks first so primary language overrides them.
+        for _lang, path in file_list:
+            try:
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if not line or line.lstrip().startswith("#"):
                     continue
-                for line in text.splitlines():
-                    if not line or line.lstrip().startswith("#"):
-                        continue
-                    match = _LINE_RE.match(line)
-                    if match:
-                        entries[match.group(1)] = match.group(2)
+                match = _LINE_RE.match(line)
+                if match:
+                    entries[match.group(1)] = match.group(2)
+
+        if entries:
+            try:
+                _DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                tmp = disk_path.with_suffix(f".tmp.{os.getpid()}")
+                tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, disk_path)
+            except OSError:
+                pass
 
         loc = cls(entries)
         _CACHE[cache_key] = loc

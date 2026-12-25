@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .economy_guard import EconomyAndTradeGuard
+from .knowledge import LocalGameKnowledge
 from .localisation import Localisation
 from .models import Action, ActionResult, GameState
 from .probe import detect_game_dir, probe_install
@@ -183,6 +184,8 @@ class NativeMacBridge:
         language: str = "simp_chinese",
         guard: Optional[EconomyAndTradeGuard] = None,
         allow_console_fallback: bool = True,
+        player_legal_only: bool = True,
+        knowledge: Optional[LocalGameKnowledge] = None,
     ) -> None:
         self.client = MacSocketClient(sock_path)
         self.explicit_save = Path(save_path).expanduser() if save_path else None
@@ -190,11 +193,23 @@ class NativeMacBridge:
         self.language = language
         self.guard = guard or EconomyAndTradeGuard()
         self.allow_console_fallback = allow_console_fallback
+        self.player_legal_only = player_legal_only
+        self.knowledge = knowledge
 
         self._state: Optional[GameState] = None
+        self._state_version: int = 0
         self._loaded_save: Optional[Path] = None
         self._loaded_mtime: float = 0.0
         self.audit_log: List[Dict[str, Any]] = []
+
+    @property
+    def state_version(self) -> int:
+        return self._state_version
+
+    def _get_knowledge(self) -> LocalGameKnowledge:
+        if self.knowledge is None:
+            self.knowledge = LocalGameKnowledge(self.game_dir, language=self.language)
+        return self.knowledge
 
     def resolve_save_path(self) -> Optional[Path]:
         if self.explicit_save is not None:
@@ -226,7 +241,7 @@ class NativeMacBridge:
             "hooked": False,
         }
 
-    def observe(self, force_reload: bool = False) -> GameState:
+    def _ensure_state_loaded(self, force_reload: bool = False) -> GameState:
         save_path = self.resolve_save_path()
         if save_path is not None and save_path.exists():
             mtime = save_path.stat().st_mtime
@@ -240,8 +255,10 @@ class NativeMacBridge:
                 self._state = game_state_from_save(save, loc)
                 self._loaded_save = save_path
                 self._loaded_mtime = mtime
+                self._state_version += 1
         elif self._state is None:
             self._state = GameState()
+            self._state_version += 1
 
         # Overlay live clock/pause telemetry from injected dylib if connected
         ping = self.client.ping()
@@ -250,12 +267,22 @@ class NativeMacBridge:
                 ls_resp = self.client.call("get_live_status")
                 if ls_resp.get("ok"):
                     ls = ls_resp.get("result") or {}
-                    self._state.paused = bool(ls.get("paused"))
-                    self._state.speed = int(ls.get("speed", 0))
+                    new_paused = bool(ls.get("paused"))
+                    new_speed = int(ls.get("speed", 0))
+                    if self._state.paused != new_paused or self._state.speed != new_speed:
+                        self._state.paused = new_paused
+                        self._state.speed = new_speed
+                        self._state_version += 1
             except Exception:
                 pass
+        return self._state
 
-        return copy.deepcopy(self._state)
+    def observe_shared(self, force_reload: bool = False) -> GameState:
+        """Fast read-only state reference (no deep copy) for internal UI/LLM/MCP reads."""
+        return self._ensure_state_loaded(force_reload=force_reload)
+
+    def observe(self, force_reload: bool = False) -> GameState:
+        return copy.deepcopy(self._ensure_state_loaded(force_reload=force_reload))
 
     def sync_live_snapshot(self) -> Dict[str, Any]:
         """Ask the injected game to write an autosave, then reload it."""
@@ -354,9 +381,10 @@ class NativeMacBridge:
             self.audit_log.append(audit_entry)
             return ActionResult(ok=ok, action=action, detail=detail, turn=state.turn)
 
-        # 3. Native C*Command dispatch (explicit command_class OR built-in zero-cheat edict commands)
+        # 3. Native C*Command dispatch (player-legal engine commands with real IsValid()!)
         player_id = int(state.player_id) if (state.player_id and state.player_id.isdigit()) else 0
         target_id = int(action.empire_id) if action.empire_id.isdigit() else player_id
+        is_player_target = (action.empire_id == state.player_id or target_id == player_id)
 
         native_cmd_payload: Optional[Dict[str, Any]] = None
         if action.payload.get("command_class"):
@@ -377,6 +405,92 @@ class NativeMacBridge:
                         "str_0x20": edict_key,
                     },
                 }
+        elif action.kind == "set_council_agenda":
+            ag_key = str(action.payload.get("agenda") or "").strip()
+            if ag_key and _safe_id(ag_key):
+                native_cmd_payload = {
+                    "command_class": "CSetCouncilAgendaCommand",
+                    "fields": {
+                        "u32_0x48": target_id,
+                        "str_0x20": ag_key,
+                    },
+                }
+        elif action.kind == "finish_agenda":
+            native_cmd_payload = {
+                "command_class": "CFinishAgendaCommand",
+                "fields": {"u32_0x1c": target_id},
+            }
+        elif action.kind == "early_finish_agenda":
+            native_cmd_payload = {
+                "command_class": "CEarlyFinishAgendaCommand",
+                "fields": {"u32_0x1c": target_id},
+            }
+        elif action.kind == "set_policy":
+            pol_key = str(action.payload.get("policy") or "").strip()
+            opt_key = str(action.payload.get("option") or "").strip()
+            if pol_key and opt_key and _safe_id(pol_key) and _safe_id(opt_key):
+                opt_idx = -1
+                meta = self._get_knowledge().policies().get(pol_key)
+                if meta:
+                    for idx, o in enumerate(meta.get("options") or []):
+                        if o.get("key") == opt_key:
+                            opt_idx = idx
+                            break
+                native_cmd_payload = {
+                    "command_class": "CSetPolicyCommand",
+                    "fields": {
+                        "u32_0x30": target_id,
+                        "policy_0x20": pol_key,
+                        "policy_option_0x28": opt_key,
+                        "option_index": opt_idx,
+                    },
+                }
+        elif action.kind == "select_research":
+            tech_key = str(action.payload.get("tech") or "").strip()
+            if tech_key and _safe_id(tech_key):
+                native_cmd_payload = {
+                    "command_class": "CResearchTechnologyCommand",
+                    "fields": {
+                        "u32_0x1c": target_id,
+                        "tech_0x20": tech_key,
+                    },
+                }
+        elif action.kind == "set_designation" and action.planet_id:
+            desig_key = str(action.payload.get("designation") or "").strip()
+            if desig_key and _safe_id(desig_key):
+                # In 4.x, CSetColonyTypeCommand takes the colony ID (or planet ID fallback for 3.x)
+                emp = state.empires.get(action.empire_id)
+                pl = emp.planets.get(str(action.planet_id)) if emp else None
+                raw_col = pl.colony_id if (pl and pl.colony_id and pl.colony_id.isdigit()) else str(action.planet_id)
+                col_id_int = int(raw_col) if raw_col.isdigit() else 0
+                native_cmd_payload = {
+                    "command_class": "CSetColonyTypeCommand",
+                    "fields": {
+                        "u32_0x20": target_id,
+                        "u32_0x1c": col_id_int,
+                        "colony_type_0x28": desig_key,
+                    },
+                }
+        elif action.kind == "activate_tradition":
+            trad_key = str(action.payload.get("tradition") or "").strip()
+            if trad_key and _safe_id(trad_key):
+                native_cmd_payload = {
+                    "command_class": "CCountryActivateTraditionCommand",
+                    "fields": {
+                        "u32_0x1c": target_id,
+                        "tradition_0x20": trad_key,
+                    },
+                }
+        elif action.kind == "activate_ascension_perk":
+            perk_key = str(action.payload.get("perk") or "").strip()
+            if perk_key and _safe_id(perk_key):
+                native_cmd_payload = {
+                    "command_class": "CCountryActivateAscensionPerkCommand",
+                    "fields": {
+                        "u32_0x1c": target_id,
+                        "asc_perk_0x20": perk_key,
+                    },
+                }
 
         if native_cmd_payload is not None:
             resp = self.client.call("post_command", native_cmd_payload)
@@ -395,14 +509,29 @@ class NativeMacBridge:
                 audit_entry["detail"] = detail
                 self.audit_log.append(audit_entry)
                 return ActionResult(ok=True, action=action, detail=detail, turn=state.turn)
-            # If explicit command_class was supplied or console fallback is off, fail immediately.
-            if action.payload.get("command_class") or not self.allow_console_fallback:
+            # In player_legal_only mode, never fall back to console cheats for the player!
+            if (
+                action.payload.get("command_class")
+                or not self.allow_console_fallback
+                or (self.player_legal_only and is_player_target)
+            ):
                 audit_entry["ok"] = False
                 audit_entry["detail"] = detail
                 self.audit_log.append(audit_entry)
                 return ActionResult(ok=False, action=action, detail=detail, turn=state.turn)
 
-        # 4. Atomic single-frame paused dispatch targeting player OR AI empire
+        # 4. Strict player-legal guard: refuse console cheat effects for the player empire.
+        if self.player_legal_only and is_player_target and action.kind != "console_command":
+            msg = (
+                f"已拦截作弊式控制台回退：操作 {action.kind!r} 尚未绑定纯玩家合法的原生 UI 指令，"
+                "为保证与玩家操作完全一致，已拒绝直接通过控制台修改存档状态。"
+            )
+            audit_entry["ok"] = False
+            audit_entry["detail"] = msg
+            self.audit_log.append(audit_entry)
+            return ActionResult(ok=False, action=action, detail=msg, turn=state.turn)
+
+        # 5. Atomic single-frame paused dispatch (AI empires or explicit non-legal mode)
         if not self.allow_console_fallback:
             audit_entry["ok"] = False
             audit_entry["detail"] = "console fallback disabled and no native command_class provided"

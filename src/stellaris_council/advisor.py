@@ -22,6 +22,13 @@ from .galaxy import analyze_ai_empires, galaxy_summary
 from .governor import PlanetGovernor
 from .knowledge import LocalGameKnowledge, WikiSearcher
 from .llm_client import LLMClient, load_llm_config
+from .projection import (
+    project_clock,
+    project_empire,
+    project_schedule_and_agenda,
+    project_system,
+    search_known_systems,
+)
 from .models import (
     Action,
     AgentDecision,
@@ -83,8 +90,31 @@ class DoctrineState:
 
 STRATEGIST_TOOLS: List[Dict[str, Any]] = [
     {
+        "name": "get_live_clock_and_schedule",
+        "description": "获取与用户界面 100% 一致的实时游戏时钟（暂停/速率/日期）与「议程与日程」：内阁议程进度与冷却、下次选举、局势、当前三系科研、待处理外交提议及截止日、建造队列、首次接触倒计时、焦点任务、政策冷却与贸易协定。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "empire_id": {"type": "string", "description": "帝国ID；省略则读取当前目标/玩家帝国"},
+            },
+        },
+    },
+    {
+        "name": "control_game_clock",
+        "description": "像玩家点击顶部栏一样控制游戏时钟：暂停(pause)、继续(resume)、调整速度(speed, 0=1x..4=5x)、或同步最新存档快照(sync)。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["pause", "resume", "speed", "sync"]},
+                "speed": {"type": "integer", "description": "0=1x, 1=2x, 2=3x, 3=4x, 4=5x（仅 action=speed 使用）"},
+                "rationale": {"type": "string", "description": "操作原因"},
+            },
+            "required": ["action", "rationale"],
+        },
+    },
+    {
         "name": "get_empire_overview",
-        "description": "读取指定帝国（默认玩家帝国）的全面国情：库存、月净值、殖民地、政体思潮、政策、法令、科技备选、舰队与活跃事件。",
+        "description": "读取指定帝国（默认玩家帝国，与 UI 完全一致并受战争迷雾保护）的全面国情：库存、月净值、殖民地（含建造队列/犯罪/舒适度）、政体思潮、政策（含冷却日期）、法令、科研、舰队、议程、局势与可见线索。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -94,10 +124,32 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "get_galaxy_map_summary",
-        "description": "读取全局星图摘要：总星系数、本国星系、边界咽喉要道(Chokepoints)、邻国与战争状况。",
+        "description": "读取全局已知星图摘要：已知星系数、本国星系、已知边界咽喉要道(Chokepoints)、已建交邻国与可见战争。",
         "parameters": {
             "type": "object",
             "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "get_system_detail",
+        "description": "读取单个已知星系的详情（与星图点击检视面板完全一致），未探索星系受迷雾屏蔽。",
+        "parameters": {
+            "type": "object",
+            "properties": {"system_id": {"type": "string"}},
+            "required": ["system_id"],
+        },
+    },
+    {
+        "name": "search_known_systems",
+        "description": "在当前已知星图中按名称、恒星类型、归属或是否咽喉要道搜索星系。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "owner_id": {"type": "string"},
+                "chokepoints_only": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
         },
     },
     {
@@ -163,7 +215,7 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "propose_empire_action",
-        "description": "向游戏桥接器提交具体帝国操作（玩家或电脑帝国均可）。支持 set_policy, add_edict, remove_edict, toggle_edict, select_research, queue_building, queue_district, enact_decision, activate_tradition, activate_ascension_perk, set_paused, sync_snapshot。",
+        "description": "向游戏桥接器提交纯玩家合法的帝国原生操作（与玩家手动点击一致）。支持 set_policy, add_edict, remove_edict, toggle_edict, select_research, set_designation, set_council_agenda, finish_agenda, early_finish_agenda, activate_tradition, activate_ascension_perk, set_paused, set_speed, sync_snapshot。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -278,54 +330,84 @@ class EmpireStrategist:
             return {"ok": False, "error": f"unknown pending action {pending_id}"}
         return {"ok": True, "rejected": pending_id}
 
+    def _read_shared(self) -> GameState:
+        fn = getattr(self.bridge, "observe_shared", None)
+        return fn() if callable(fn) else self.bridge.observe()
+
     def _run_tool(
         self,
         name: str,
         args: Dict[str, Any],
         target_empire_id: str,
     ) -> Tuple_Dict_Events:  # type: ignore[name-defined]
-        raw_state = self.bridge.observe()
+        raw_state = self._read_shared()
         state = apply_fog_of_war(raw_state, raw_state.player_id)
         eid = str(args.get("empire_id") or target_empire_id or state.player_id or "0")
         events_out: List[Dict[str, Any]] = []
 
+        if name == "get_live_clock_and_schedule":
+            bi = self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {}
+            return (
+                project_schedule_and_agenda(
+                    state,
+                    eid,
+                    knowledge=self.knowledge,
+                    pending_actions=[p.as_dict() for p in self.pending_actions.values()],
+                    bridge_info=bi,
+                ),
+                events_out,
+            )
+
+        if name == "control_game_clock":
+            op = str(args.get("action") or "")
+            rationale = str(args.get("rationale") or f"LLM clock {op}")
+            if op == "sync":
+                sr = self.bridge.sync_live_snapshot()
+                events_out.append({"status": "executed" if sr.get("ok") else "failed", "detail": str(sr)})
+                return sr, events_out
+            player_eid = str(state.player_id or eid or "0")
+            if op in ("pause", "resume"):
+                act = Action(
+                    turn=state.turn,
+                    empire_id=player_eid,
+                    kind="set_paused",
+                    payload={"paused": op == "pause"},
+                    rationale=rationale,
+                    actor="llm_strategist",
+                )
+            elif op == "speed":
+                act = Action(
+                    turn=state.turn,
+                    empire_id=player_eid,
+                    kind="set_speed",
+                    payload={"speed": max(0, min(4, int(args.get("speed", 2))))},
+                    rationale=rationale,
+                    actor="llm_strategist",
+                )
+            else:
+                return {"error": f"unsupported clock action {op!r}"}, events_out
+            out = self.submit_action(act, summary=f"时钟操作: {op}", source="llm")
+            events_out.append(out)
+            return out, events_out
+
         if name == "get_empire_overview":
-            emp = state.empires.get(eid)
-            if emp is None:
-                return {"error": f"unknown empire {eid}"}, events_out
-            return {
-                "id": emp.id,
-                "name": emp.name,
-                "is_player": emp.id == state.player_id,
-                "ethics": emp.ethics,
-                "civics": emp.civics,
-                "origin": emp.origin,
-                "government": emp.government,
-                "authority": emp.authority,
-                "personality": emp.personality,
-                "metrics": emp.metrics,
-                "stockpiles": emp.stockpiles,
-                "monthly_balance": emp.monthly_balance or emp.resources,
-                "active_policies": emp.active_policies,
-                "edicts": emp.edicts,
-                "traditions": emp.traditions,
-                "ascension_perks": emp.ascension_perks,
-                "tech_alternatives": emp.tech_alternatives,
-                "active_events": emp.active_events[:12],
-                "planets": [
-                    {
-                        "id": pl.id,
-                        "name": pl.name,
-                        "designation": pl.designation,
-                        "stability": round(pl.stability, 1),
-                        "num_pops": pl.num_pops,
-                        "free_housing": pl.free_housing,
-                        "districts": pl.districts,
-                        "buildings": pl.buildings,
-                    }
-                    for pl in emp.planets.values()
-                ],
-            }, events_out
+            audit = getattr(self.bridge, "audit_log", [])
+            return project_empire(state, eid, knowledge=self.knowledge, audit_log=audit), events_out
+
+        if name == "get_system_detail":
+            return project_system(state, str(args.get("system_id") or "")), events_out
+
+        if name == "search_known_systems":
+            return (
+                search_known_systems(
+                    state,
+                    query=str(args.get("query") or ""),
+                    owner_id=str(args["owner_id"]) if args.get("owner_id") else None,
+                    chokepoints_only=bool(args.get("chokepoints_only", False)),
+                    limit=int(args.get("limit") or 20),
+                ),
+                events_out,
+            )
 
         if name == "get_galaxy_map_summary":
             return galaxy_summary(state, eid), events_out
@@ -413,11 +495,21 @@ class EmpireStrategist:
         user_message: str,
         target_empire_id: Optional[str] = None,
         max_steps: int = 6,
+        ui_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        state = self.bridge.observe()
+        raw_state = self._read_shared()
+        state = apply_fog_of_war(raw_state, raw_state.player_id)
         eid = target_empire_id or state.player_id or "0"
+        if eid not in state.empires:
+            eid = state.player_id or "0"
         emp = state.empires.get(eid)
         emp_name = emp.name if emp else eid
+        bi = self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {}
+        clock = project_clock(state, bi)
+
+        ctx_line = ""
+        if ui_context:
+            ctx_line = f"\n用户当前打开的子窗口上下文：{json.dumps(ui_context, ensure_ascii=False)}"
 
         self.chat_history.append({"role": "user", "content": user_message})
         client = self._get_client()
@@ -426,7 +518,7 @@ class EmpireStrategist:
         action_results: List[Dict[str, Any]] = []
 
         if not client.config.is_configured():
-            reply = self._offline_briefing(state, eid, user_message, tool_traces)
+            reply = self._offline_briefing(raw_state, eid, user_message, tool_traces)
             self.chat_history.append({"role": "assistant", "content": reply})
             return {
                 "reply": reply,
@@ -437,18 +529,33 @@ class EmpireStrategist:
                 "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
             }
 
+        player_emp = state.empires.get(state.player_id or "")
+        agenda_brief = ""
+        if player_emp and player_emp.council_agenda:
+            ag = player_emp.council_agenda
+            agenda_brief = (
+                f"｜当前议程：{ag.get('agenda') or '无'}（{round(float(ag.get('progress') or 0), 1)}%）"
+                f"｜待处理外交：{len(player_emp.incoming_actions)} 条"
+                f"｜局势：{len(player_emp.situations)} 条"
+            )
+
         system_prompt = (
             f"你是《群星》（Stellaris v4.6.2，macOS 原生注入桥）的最高帝国战略议会 AI。\n"
-            f"当前游戏日期：{state.date}（tick {state.tick}）｜当前目标帝国：[{eid}] {emp_name}（玩家帝国 ID：{state.player_id}）。\n"
+            f"实时游戏时钟：日期 {clock['date']}（tick {clock['tick']}）｜"
+            f"{'已暂停' if clock['paused'] else ('运行中 ' + clock['speed_label']) if clock['paused'] is False else '静态存档'}"
+            f"｜注入连接：{'已连接 active' if clock['in_game'] else '未连接/只读存档'}\n"
+            f"当前目标帝国：[{eid}] {emp_name}（玩家帝国 ID：{state.player_id}）{agenda_brief}{ctx_line}\n"
             f"用户执政方针：{self.doctrine.doctrine_text}\n"
             f"当前托管执行模式：{self.doctrine.execution_mode}\n"
             f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}\n\n"
-            "执政铁律：\n"
-            "1. 在花费任何资源、开启法令、切换经济/贸易政策、或市场交易之前，必须先调用 `get_resource_and_trade_safety` 核查月结贸易协定承诺与本月未刷新支出，绝不弄断活跃贸易协定。\n"
-            "2. 需要全局态势时主动调用 `get_galaxy_map_summary` 与 `get_ai_empires_summary`；需要精细内政时调用 `get_empire_overview` 与 `get_policies_and_edicts`。\n"
-            "3. 遇到事件、异常、先驱或不确定机制时，主动调用 `lookup_event_script`（读取本地游戏真实脚本）和/或 `search_stellaris_wiki`（实时查 Wiki），综合比较后选择最符合执政方针/帝国思潮且胜率最高的路线。\n"
-            "4. 常规星球建设优先使用 `apply_planet_directive` 交给确定性总督展开；精细操作或电脑帝国调控使用 `propose_empire_action`。\n"
-            "5. 用清晰简洁的中文向用户汇报依据、已执行操作、待确认操作和潜在风险。"
+            "执政铁律（100% 玩家视角与操作一致）：\n"
+            "1. 你看到的数据与用户界面完全一致（已启用严格战争迷雾防作弊掩码），绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
+            "2. 用户提到日程、议程、科研进度、局势、首次接触、待答复外交、建造队列、游戏快慢或暂停时，必须先调用 `get_live_clock_and_schedule`。\n"
+            "3. 需要暂停/继续/调速（1x–5x）或同步快照时，直接调用 `control_game_clock`（玩家原生指令）。\n"
+            "4. 在花费资源、开启法令、切换政策之前，必须先调用 `get_resource_and_trade_safety` 核查月结贸易协定承诺与本月未刷新支出，绝不弄断活跃贸易协定。\n"
+            "5. 所有操作只使用玩家合法的原生 UI 指令（不作弊、不绕过冷却/前置/花费）。若某指令被游戏规则拒绝，如实告知用户原因。\n"
+            "6. 遇到事件、异常或机制问题，主动调用 `lookup_event_script` 和/或 `search_stellaris_wiki` 查证后再推荐。\n"
+            "7. 用清晰简洁的中文向用户汇报依据、已执行操作、待确认操作和潜在风险。"
         )
 
         messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -547,6 +654,17 @@ def _summarize_tool_result(tool_name: str, result: Any) -> str:
     if isinstance(result, dict):
         if "error" in result:
             return f"错误: {result['error']}"
+        if tool_name == "get_live_clock_and_schedule":
+            ag = (result.get("council_agenda") or {})
+            return (
+                f"议程 {ag.get('agenda_label') or '无'} ({ag.get('progress', 0)}%), "
+                f"局势 {len(result.get('situations', []))}, 待办外交 {len(result.get('incoming_actions', []))}, "
+                f"队列 {len(result.get('build_queues', []))}"
+            )
+        if tool_name == "control_game_clock":
+            return f"{result.get('status')}: {result.get('detail') or result.get('synced_via') or ''}"
+        if tool_name == "get_system_detail":
+            return f"星系 {result.get('name', result.get('id', ''))}"
         if tool_name == "get_resource_and_trade_safety":
             return f"{len(result.get('deals', []))} 份贸易协定, {len(result.get('alerts', []))} 条警报"
         if tool_name == "get_galaxy_map_summary":

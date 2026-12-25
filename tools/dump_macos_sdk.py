@@ -64,6 +64,10 @@ TARGET_COMMANDS = [
     "CChangeGovernmentCommand",
     "CIncreaseGameSpeedCommand",
     "CDecreaseGameSpeedCommand",
+    "CPauseGame",
+    "CSetCouncilAgendaCommand",
+    "CFinishAgendaCommand",
+    "CEarlyFinishAgendaCommand",
 ]
 
 # Known verified engine globals & functions for Stellaris Corona Borealis v4.6.2 (9281) arm64
@@ -75,6 +79,11 @@ VERIFIED_GLOBALS = {
     "kGalObjPoolPtr": 0x035AA848,
     "kFleetPoolPtr": 0x035AA650,
     "kPdxStringVtable": 0x0329A360,
+    "kTechnologyDBPtr": 0x035AAA58,
+    "kPolicyDBPtr": 0x035ABC10,
+    "kColonyTypeDBPtr": 0x035AC550,
+    "kTraditionDBPtr": 0x035AABC0,
+    "kAscPerkDBPtr": 0x035AABD0,
 }
 
 VERIFIED_FUNCTIONS = {

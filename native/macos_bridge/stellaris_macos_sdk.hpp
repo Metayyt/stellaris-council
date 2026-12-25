@@ -19,6 +19,11 @@ inline constexpr uintptr_t kCountryPoolPtr = 0x035a9f68ULL;
 inline constexpr uintptr_t kGalObjPoolPtr = 0x035aa848ULL;
 inline constexpr uintptr_t kFleetPoolPtr = 0x035aa650ULL;
 inline constexpr uintptr_t kPdxStringVtable = 0x0329a360ULL;
+inline constexpr uintptr_t kTechnologyDBPtr = 0x035aaa58ULL;
+inline constexpr uintptr_t kPolicyDBPtr = 0x035abc10ULL;
+inline constexpr uintptr_t kColonyTypeDBPtr = 0x035ac550ULL;
+inline constexpr uintptr_t kTraditionDBPtr = 0x035aabc0ULL;
+inline constexpr uintptr_t kAscPerkDBPtr = 0x035aabd0ULL;
 } // namespace glob
 
 namespace fn {
@@ -96,9 +101,15 @@ inline constexpr FieldSpec kFields_CCountryActivateTraditionCommand[] = {
 inline constexpr FieldSpec kFields_CDiploActionRespondCommand[] = {
     { 0x000bu, 0x20u, "ptr" },
 };
+inline constexpr FieldSpec kFields_CEarlyFinishAgendaCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
+};
 inline constexpr FieldSpec kFields_CEnactDecisionCommand[] = {
     { 0x2ba1u, 0x20u, "ptr" },
     { 0x2cb1u, 0x30u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CFinishAgendaCommand[] = {
+    { 0x2cb1u, 0x1cu, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CFireLeaderCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
@@ -119,6 +130,9 @@ inline constexpr FieldSpec kFields_CMarketSellResourceCommand[] = {
 inline constexpr FieldSpec kFields_CMoveCapitalCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x396eu, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CPauseGame[] = {
+    { 0x001bu, 0x20u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CReinforceFleetCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
@@ -146,6 +160,10 @@ inline constexpr FieldSpec kFields_CSetColonyTypeCommand[] = {
     { 0x2cb1u, 0x20u, "ref_or_obj" },
     { 0x396eu, 0x1cu, "ref_or_obj" },
     { 0x2af5u, 0x28u, "ptr" },
+};
+inline constexpr FieldSpec kFields_CSetCouncilAgendaCommand[] = {
+    { 0x2cb1u, 0x48u, "ref_or_obj" },
+    { 0x001bu, 0x20u, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CSetPolicyCommand[] = {
     { 0x2cb1u, 0x30u, "ref_or_obj" },
@@ -216,9 +234,19 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CDiploActionRespondCommand, 1u
     },
     {
+        "CEarlyFinishAgendaCommand", 0x3a2cu, 0x032ad438ULL, 0x001656bcULL, 32u,
+        0x001656b0ULL, 0x0014e784ULL, 0x0014e48cULL, 0x001656bcULL, 0x0014e754ULL,
+        kFields_CEarlyFinishAgendaCommand, 1u
+    },
+    {
         "CEnactDecisionCommand", 0x2ba8u, 0x032b76d0ULL, 0x001bae4cULL, 56u,
         0x001bae40ULL, 0x001b4154ULL, 0x001b3ea8ULL, 0x001bae4cULL, 0x001b44f8ULL,
         kFields_CEnactDecisionCommand, 2u
+    },
+    {
+        "CFinishAgendaCommand", 0x2b3fu, 0x032ad368ULL, 0x00165654ULL, 32u,
+        0x00165648ULL, 0x0014e328ULL, 0x0014e184ULL, 0x00165654ULL, 0x0014e2f8ULL,
+        kFields_CFinishAgendaCommand, 1u
     },
     {
         "CFireLeaderCommand", 0x2ee6u, 0x032ad848ULL, 0x001658f4ULL, 40u,
@@ -251,6 +279,11 @@ inline constexpr CommandSpec kCommands[] = {
         kFields_CMoveCapitalCommand, 2u
     },
     {
+        "CPauseGame", 0x4030u, 0x0337afc0ULL, 0x00de7d8cULL, 80u,
+        0x00de7d0cULL, 0x00de7858ULL, 0x00de7734ULL, 0x00de7d6cULL, 0x00de7754ULL,
+        kFields_CPauseGame, 1u
+    },
+    {
         "CReinforceFleetCommand", 0x3b8au, 0x032bb3b0ULL, 0x001e03b0ULL, 40u,
         0x001e03a4ULL, 0x001d741cULL, 0x001d7b74ULL, 0x001e03b0ULL, 0x001d7ee0ULL,
         kFields_CReinforceFleetCommand, 2u
@@ -279,6 +312,11 @@ inline constexpr CommandSpec kCommands[] = {
         "CSetColonyTypeCommand", 0x2b1cu, 0x032b7940ULL, 0x001bafa4ULL, 48u,
         0x001baf98ULL, 0x001b5f08ULL, 0x001b5e70ULL, 0x001bafa4ULL, 0x001b6000ULL,
         kFields_CSetColonyTypeCommand, 3u
+    },
+    {
+        "CSetCouncilAgendaCommand", 0x2f6bu, 0x032addf8ULL, 0x00166104ULL, 80u,
+        0x00166084ULL, 0x00152c9cULL, 0x00152b30ULL, 0x001660e4ULL, 0x00152ebcULL,
+        kFields_CSetCouncilAgendaCommand, 2u
     },
     {
         "CSetPolicyCommand", 0x2f7fu, 0x032adec8ULL, 0x0016621cULL, 56u,

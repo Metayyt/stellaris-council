@@ -25,14 +25,28 @@ from typing import Any, Dict, List, Optional
 from .advisor import EmpireStrategist
 from .economy_guard import EconomyAndTradeGuard
 from .fog_of_war import apply_fog_of_war, has_fog_telemetry
-from .galaxy import analyze_ai_empires, galaxy_summary
+from .galaxy import analyze_ai_empires
 from .knowledge import LocalGameKnowledge, WikiSearcher
-from .llm_client import LLMConfig, load_llm_config, save_llm_config
+from .llm_client import (
+    LLMClient,
+    LLMConfig,
+    PROVIDER_PRESETS,
+    list_presets,
+    load_llm_config,
+    save_llm_config,
+)
 from .mcp_server import McpServer, StateStore
 from .models import Action, PlanetDirective
 from .native_bridge import NativeMacBridge
 from .pdx_launcher import launch_paradox_launcher
 from .process_inspector import inspect_live_processes
+from .projection import (
+    project_ai_empires,
+    project_empire,
+    project_map,
+    project_schedule_and_agenda,
+    project_system,
+)
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
@@ -72,12 +86,16 @@ class ConsoleApp:
             guard=self.guard,
         )
 
+    def _raw_state(self):
+        fn = getattr(self.bridge, "observe_shared", None)
+        return fn() if callable(fn) else self.bridge.observe()
+
     def _view_state(self):
-        raw = self.bridge.observe()
+        raw = self._raw_state()
         return apply_fog_of_war(raw, raw.player_id) if self.strict_fog else raw
 
     def api_status(self) -> Dict[str, Any]:
-        raw = self.bridge.observe()
+        raw = self._raw_state()
         state = apply_fog_of_war(raw, raw.player_id) if self.strict_fog else raw
         player = state.empires.get(state.player_id or "")
         raw_player = raw.empires.get(raw.player_id or "")
@@ -105,209 +123,40 @@ class ConsoleApp:
             "audit_count": len(self.bridge.audit_log),
         }
 
-    def api_process(self) -> Dict[str, Any]:
-        return inspect_live_processes(self.bridge.client.sock_path)
+    def api_process(self, force: bool = False) -> Dict[str, Any]:
+        return inspect_live_processes(self.bridge.client.sock_path, force=force)
+
+    def api_schedule(self, empire_id: Optional[str] = None) -> Dict[str, Any]:
+        state = self._view_state()
+        return project_schedule_and_agenda(
+            state,
+            empire_id or state.player_id,
+            knowledge=self.knowledge,
+            pending_actions=[p.as_dict() for p in self.strategist.pending_actions.values()],
+            bridge_info=self.bridge.bridge_info(),
+        )
 
     def api_map(self) -> Dict[str, Any]:
-        state = self._view_state()
-        systems_out: List[Dict[str, Any]] = []
-        edges_seen = set()
-        edges: List[List[str]] = []
-        owner_names: Dict[str, str] = {}
-        for sid, s in state.systems.items():
-            if s.owner_id and s.owner_id in state.empires:
-                owner_names[s.owner_id] = state.empires[s.owner_id].name
-            systems_out.append(
-                {
-                    "id": s.id,
-                    "name": s.name,
-                    "x": round(s.x, 2),
-                    "y": round(s.y, 2),
-                    "visibility": s.visibility,
-                    "star_class": s.star_class,
-                    "owner_id": s.owner_id,
-                    "is_chokepoint": s.is_chokepoint,
-                    "border_neighbors": list(s.border_neighbors),
-                    "bypasses": len(s.bypasses),
-                    "planets": len(s.planet_ids),
-                    "fleets": len(s.fleet_ids),
-                }
-            )
-            for nb in s.hyperlanes:
-                pair = (sid, nb) if sid < nb else (nb, sid)
-                if pair not in edges_seen and nb in state.systems:
-                    edges_seen.add(pair)
-                    edges.append([pair[0], pair[1]])
-
-        return {
-            "player_id": state.player_id,
-            "fog_of_war": self.strict_fog,
-            "summary": galaxy_summary(state, state.player_id),
-            "owners": owner_names,
-            "systems": systems_out,
-            "edges": edges,
-        }
+        return project_map(self._view_state(), strict_fog=self.strict_fog)
 
     def api_system(self, sys_id: str) -> Dict[str, Any]:
-        state = self._view_state()
-        sys = state.systems.get(sys_id)
-        if sys is None:
-            return {"error": "该星系尚未探索或不在当前情报范围内（战争迷雾已屏蔽）"}
-        planets = []
-        for emp in state.empires.values():
-            for pl in emp.planets.values():
-                if pl.system_id == sys_id:
-                    planets.append(
-                        {
-                            "id": pl.id,
-                            "name": pl.name,
-                            "owner_id": pl.owner_id,
-                            "owner_name": emp.name,
-                            "designation": pl.designation,
-                            "stability": round(pl.stability, 1) if pl.owner_id == state.player_id else None,
-                            "num_pops": pl.num_pops if pl.num_pops > 0 else None,
-                        }
-                    )
-        return {
-            "id": sys.id,
-            "name": sys.name,
-            "x": sys.x,
-            "y": sys.y,
-            "visibility": sys.visibility,
-            "star_class": sys.star_class,
-            "owner_id": sys.owner_id,
-            "owner_name": state.empires[sys.owner_id].name if (sys.owner_id and sys.owner_id in state.empires) else None,
-            "is_chokepoint": sys.is_chokepoint,
-            "border_neighbors": sys.border_neighbors,
-            "neighbors": [
-                {"id": nid, "name": state.systems[nid].name}
-                for nid in sys.hyperlanes
-                if nid in state.systems
-            ],
-            "bypasses": sys.bypasses,
-            "flags": sys.flags[:20],
-            "colonies": planets,
-        }
+        return project_system(self._view_state(), sys_id)
 
     def api_empire(self, empire_id: Optional[str] = None) -> Dict[str, Any]:
-        state = self._view_state()
-        eid = empire_id or state.player_id or "0"
-        emp = state.empires.get(eid)
-        if emp is None:
-            return {"error": f"帝国 #{eid} 尚未建交或不在当前情报范围内（战争迷雾已屏蔽）"}
-
-        is_player = emp.id == state.player_id
-        pol_catalog = self.knowledge.policies()
-        edict_catalog = self.knowledge.edicts()
-        tech_catalog = self.knowledge.technologies()
-
-        policies_ui = []
-        for pkey, selected in sorted(emp.active_policies.items()):
-            meta = pol_catalog.get(pkey, {})
-            policies_ui.append(
-                {
-                    "key": pkey,
-                    "label": meta.get("label", pkey),
-                    "selected": selected,
-                    "options": meta.get("options", [{"key": selected, "label": selected}]),
-                }
-            )
-
-        edicts_ui = []
-        active_edict_set = set(emp.edicts)
-        for ekey in emp.edicts:
-            meta = edict_catalog.get(ekey, {})
-            edicts_ui.append(
-                {
-                    "key": ekey,
-                    "label": meta.get("label", ekey),
-                    "active": True,
-                    "upkeep": meta.get("upkeep", {}),
-                    "modifiers": meta.get("modifiers", {}),
-                }
-            )
-        if is_player:
-            for ekey, meta in sorted(edict_catalog.items()):
-                if ekey in active_edict_set:
-                    continue
-                if len(edicts_ui) >= 48:
-                    break
-                edicts_ui.append(
-                    {
-                        "key": ekey,
-                        "label": meta.get("label", ekey),
-                        "active": False,
-                        "upkeep": meta.get("upkeep", {}),
-                        "modifiers": meta.get("modifiers", {}),
-                    }
-                )
-
-        tech_alts_ui: Dict[str, List[Dict[str, Any]]] = {}
-        for area, keys in emp.tech_alternatives.items():
-            tech_alts_ui[area] = [
-                {
-                    "key": tk,
-                    "label": tech_catalog.get(tk, {}).get("label", tk),
-                    "cost": tech_catalog.get(tk, {}).get("cost", ""),
-                    "tier": tech_catalog.get(tk, {}).get("tier", ""),
-                }
-                for tk in keys
-            ]
-
-        return {
-            "id": emp.id,
-            "name": emp.name,
-            "is_player": is_player,
-            "country_type": emp.country_type,
-            "personality": emp.personality,
-            "government": emp.government,
-            "authority": emp.authority,
-            "ethics": emp.ethics,
-            "civics": emp.civics,
-            "origin": emp.origin,
-            "metrics": emp.metrics,
-            "notes": emp.notes,
-            "stockpiles": emp.stockpiles,
-            "monthly_balance": emp.monthly_balance or emp.resources,
-            "policies": policies_ui,
-            "edicts": edicts_ui,
-            "traditions": emp.traditions,
-            "ascension_perks": emp.ascension_perks,
-            "tech_alternatives": tech_alts_ui,
-            "researched_tech_count": len(emp.researched_techs),
-            "active_events": emp.active_events[:25],
-            "planets": [
-                {
-                    "id": pl.id,
-                    "name": pl.name,
-                    "system_id": pl.system_id,
-                    "designation": pl.designation,
-                    "planet_class": pl.planet_class,
-                    "size": pl.size,
-                    "stability": round(pl.stability, 1) if is_player else None,
-                    "crime": round(pl.crime, 1) if is_player else None,
-                    "free_amenities": round(pl.free_amenities, 1) if is_player else None,
-                    "free_housing": pl.free_housing if is_player else None,
-                    "total_housing": pl.total_housing if is_player else None,
-                    "num_pops": pl.num_pops if pl.num_pops > 0 else None,
-                    "districts": pl.districts,
-                    "buildings": pl.buildings,
-                    "produces": pl.produces,
-                    "upkeep": pl.upkeep,
-                    "automated_development": pl.automated_development,
-                }
-                for pl in emp.planets.values()
-            ],
-            "recent_audit": self.bridge.audit_log[-25:],
-        }
+        return project_empire(
+            self._view_state(),
+            empire_id,
+            knowledge=self.knowledge,
+            audit_log=self.bridge.audit_log,
+        )
 
     def api_ai_empires(self) -> Dict[str, Any]:
-        raw = self.bridge.observe()
+        raw = self._raw_state()
         return {
             "player_id": raw.player_id,
             "fog_of_war": self.strict_fog,
             "managed_ai_empires": dict(self.strategist.doctrine.managed_ai_empires),
-            "empires": analyze_ai_empires(raw, raw.player_id, strict_fog=self.strict_fog),
+            "empires": project_ai_empires(raw, strict_fog=self.strict_fog),
         }
 
     def api_safety(self, empire_id: Optional[str] = None) -> Dict[str, Any]:
@@ -361,7 +210,18 @@ def create_server(
                 if path == "/api/status":
                     self._send_json(app.api_status())
                 elif path == "/api/process":
-                    self._send_json(app.api_process())
+                    force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+                    self._send_json(app.api_process(force=force))
+                elif path == "/api/schedule":
+                    eid = (qs.get("empire_id") or [None])[0]
+                    self._send_json(app.api_schedule(eid))
+                elif path == "/api/config/llm/presets":
+                    self._send_json(
+                        {
+                            "presets": list_presets(),
+                            "current": load_llm_config().public_dict(),
+                        }
+                    )
                 elif path == "/api/map":
                     self._send_json(app.api_map())
                 elif path == "/api/system":
@@ -457,9 +317,12 @@ def create_server(
                         self._send_json({"error": "empty message"}, status=400)
                         return
                     target = body.get("target_empire_id")
+                    ui_ctx = body.get("ui_context")
                     self._send_json(
                         app.strategist.chat_and_act(
-                            msg, target_empire_id=str(target) if target else None
+                            msg,
+                            target_empire_id=str(target) if target else None,
+                            ui_context=ui_ctx if isinstance(ui_ctx, dict) else None,
                         )
                     )
 
@@ -515,13 +378,67 @@ def create_server(
 
                 elif path == "/api/config/llm":
                     cur = load_llm_config()
-                    provider = str(body.get("provider") or cur.provider)
-                    base_url = str(body.get("base_url") or cur.base_url)
-                    model = str(body.get("model") or cur.model)
-                    api_key = str(body["api_key"]) if "api_key" in body and body["api_key"] != "" else cur.api_key
-                    new_cfg = LLMConfig(provider=provider, base_url=base_url, api_key=api_key, model=model)
+                    preset = str(body.get("preset") or cur.preset or "custom")
+                    pmeta = PROVIDER_PRESETS.get(preset) or {}
+                    provider = str(body.get("provider") or pmeta.get("provider") or cur.provider)
+                    base_url = str(body.get("base_url") if body.get("base_url") is not None else (pmeta.get("base_url") or cur.base_url)).strip()
+                    model = str(body.get("model") if body.get("model") is not None else (pmeta.get("default_model") or cur.model)).strip()
+                    raw_key = str(body.get("api_key") or "").strip()
+                    saved_keys = dict(cur.saved_keys or {})
+                    if raw_key:
+                        api_key = raw_key
+                        saved_keys[preset] = raw_key
+                    else:
+                        api_key = saved_keys.get(preset) or (cur.api_key if preset == cur.preset else "")
+                    new_cfg = LLMConfig(
+                        provider=provider,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model,
+                        preset=preset,
+                        saved_keys=saved_keys,
+                    )
                     save_llm_config(new_cfg)
-                    self._send_json({"ok": True, "llm": new_cfg.public_dict()})
+                    resp: Dict[str, Any] = {"ok": True, "llm": new_cfg.public_dict()}
+                    if body.get("test"):
+                        resp["test_result"] = LLMClient(new_cfg).test_connection()
+                    self._send_json(resp)
+
+                elif path == "/api/config/llm/test":
+                    cur = load_llm_config()
+                    preset = str(body.get("preset") or cur.preset or "custom")
+                    pmeta = PROVIDER_PRESETS.get(preset) or {}
+                    provider = str(body.get("provider") or pmeta.get("provider") or cur.provider)
+                    base_url = str(body.get("base_url") or pmeta.get("base_url") or cur.base_url).strip()
+                    model = str(body.get("model") or pmeta.get("default_model") or cur.model).strip()
+                    raw_key = str(body.get("api_key") or "").strip()
+                    api_key = raw_key or (cur.saved_keys or {}).get(preset) or (cur.api_key if preset == cur.preset else "")
+                    test_cfg = LLMConfig(
+                        provider=provider,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model,
+                        preset=preset,
+                    )
+                    self._send_json(LLMClient(test_cfg).test_connection())
+
+                elif path == "/api/config/llm/models":
+                    cur = load_llm_config()
+                    preset = str(body.get("preset") or cur.preset or "custom")
+                    pmeta = PROVIDER_PRESETS.get(preset) or {}
+                    provider = str(body.get("provider") or pmeta.get("provider") or cur.provider)
+                    base_url = str(body.get("base_url") or pmeta.get("base_url") or cur.base_url).strip()
+                    model = str(body.get("model") or pmeta.get("default_model") or cur.model).strip()
+                    raw_key = str(body.get("api_key") or "").strip()
+                    api_key = raw_key or (cur.saved_keys or {}).get(preset) or (cur.api_key if preset == cur.preset else "")
+                    q_cfg = LLMConfig(
+                        provider=provider,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=model,
+                        preset=preset,
+                    )
+                    self._send_json(LLMClient(q_cfg).list_models())
 
                 else:
                     self._send_json({"error": "not found"}, status=404)

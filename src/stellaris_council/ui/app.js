@@ -2,10 +2,20 @@
   const state = {
     status: null,
     map: null,
+    schedule: null,
     targetEmpireId: null,
+    activeTab: "launcher",
+    selectedSystemId: null,
+    selectedSystemName: null,
     cam: { x: 0, y: 0, zoom: 1.25 },
     dragging: false,
     lastMouse: { x: 0, y: 0 },
+    llmPresets: [],
+    selectedPreset: "deepseek",
+    voiceLocale: "zh-CN",
+    activeVoiceTarget: null,
+    webRec: null,
+    voiceInputs: {},
   };
 
   const $ = (id) => document.getElementById(id);
@@ -30,6 +40,165 @@
       .replaceAll(">", "&gt;");
   }
 
+  function currentUiContext(scope) {
+    return {
+      active_tab: state.activeTab,
+      sub_window: scope || state.activeTab,
+      target_empire_id: state.targetEmpireId,
+      selected_system_id: state.selectedSystemId,
+      selected_system_name: state.selectedSystemName,
+      kb_query: $("kbQuery")?.value?.trim() || "",
+    };
+  }
+
+  // ---------------- Native macOS / Browser Voice Input ----------------
+  function setMicRecordingVisual(targetId, active) {
+    document.querySelectorAll(".mic-btn").forEach((b) => {
+      b.classList.toggle("recording", active && b.dataset.voiceTarget === targetId);
+    });
+  }
+
+  function writeVoiceText(targetId, text) {
+    const el = state.voiceInputs[targetId] || $(targetId);
+    if (!el) return;
+    el.value = text;
+    el.focus();
+  }
+
+  window.__onNativeVoiceEvent = (ev) => {
+    const tid = ev.targetId || state.activeVoiceTarget || "chatInput";
+    if (ev.type === "start") {
+      state.activeVoiceTarget = tid;
+      setMicRecordingVisual(tid, true);
+    } else if (ev.type === "partial" || ev.type === "final") {
+      writeVoiceText(tid, ev.text || "");
+      if (ev.type === "final") {
+        setMicRecordingVisual(tid, false);
+        state.activeVoiceTarget = null;
+      }
+    } else if (ev.type === "end") {
+      setMicRecordingVisual(tid, false);
+      state.activeVoiceTarget = null;
+    } else if (ev.type === "error") {
+      setMicRecordingVisual(tid, false);
+      state.activeVoiceTarget = null;
+      appendMsg("ai", `语音输入提示：${ev.error || "识别失败"}`);
+    }
+  };
+
+  function stopAnyVoice() {
+    if (window.__STELLARIS_NATIVE_VOICE__ && window.webkit?.messageHandlers?.voiceInput) {
+      window.webkit.messageHandlers.voiceInput.postMessage({ action: "stop" });
+    }
+    if (state.webRec) {
+      try { state.webRec.stop(); } catch {}
+      state.webRec = null;
+    }
+    if (state.activeVoiceTarget) {
+      setMicRecordingVisual(state.activeVoiceTarget, false);
+      state.activeVoiceTarget = null;
+    }
+  }
+
+  function toggleVoice(targetId) {
+    if (state.activeVoiceTarget === targetId) {
+      stopAnyVoice();
+      return;
+    }
+    stopAnyVoice();
+
+    if (window.__STELLARIS_NATIVE_VOICE__ && window.webkit?.messageHandlers?.voiceInput) {
+      state.activeVoiceTarget = targetId;
+      setMicRecordingVisual(targetId, true);
+      window.webkit.messageHandlers.voiceInput.postMessage({
+        action: "start",
+        locale: state.voiceLocale,
+        targetId,
+      });
+      return;
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      appendMsg("ai", "当前浏览器不支持网页语音识别；请直接使用原生 Stellaris Council.app，或在文本框中使用系统听写（连按两下 Fn / 麦克风键）。");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = state.voiceLocale;
+    rec.interimResults = true;
+    rec.continuous = false;
+    state.webRec = rec;
+    state.activeVoiceTarget = targetId;
+    setMicRecordingVisual(targetId, true);
+    rec.onresult = (e) => {
+      let text = "";
+      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      writeVoiceText(targetId, text);
+    };
+    rec.onerror = (e) => {
+      appendMsg("ai", `语音识别提示：${e.error}`);
+      stopAnyVoice();
+    };
+    rec.onend = () => {
+      setMicRecordingVisual(targetId, false);
+      state.activeVoiceTarget = null;
+      state.webRec = null;
+    };
+    rec.start();
+  }
+
+  function mountVoiceBars() {
+    document.querySelectorAll(".voice-bar").forEach((bar, idx) => {
+      const scope = bar.dataset.scope || `win_${idx}`;
+      const placeholder = bar.dataset.placeholder || "用语音或自然语言指导 AI…";
+      const inputId = `voice_in_${scope}`;
+      const micBtn = document.createElement("button");
+      micBtn.type = "button";
+      micBtn.className = bar.classList.contains("voice-bar-compact") ? "mic-btn mic-btn-sm" : "mic-btn";
+      micBtn.dataset.voiceTarget = inputId;
+      micBtn.title = "点击开始/停止语音输入";
+      micBtn.textContent = "🎤";
+      micBtn.onclick = () => toggleVoice(inputId);
+
+      const input = document.createElement("input");
+      input.id = inputId;
+      input.className = "voice-input";
+      input.placeholder = placeholder;
+      state.voiceInputs[inputId] = input;
+
+      const sendBtn = document.createElement("button");
+      sendBtn.type = "button";
+      sendBtn.className = "btn btn-sm btn-primary";
+      sendBtn.textContent = bar.classList.contains("voice-bar-compact") ? "执行" : "发给 AI";
+
+      const fire = () => {
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        sendChat(text, scope);
+      };
+      sendBtn.onclick = fire;
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); fire(); }
+      };
+
+      bar.innerHTML = "";
+      bar.appendChild(micBtn);
+      bar.appendChild(input);
+      bar.appendChild(sendBtn);
+    });
+
+    $("btnMicChat").dataset.voiceTarget = "chatInput";
+    $("btnMicChat").onclick = () => toggleVoice("chatInput");
+    $("btnMicDoctrine").dataset.voiceTarget = "doctrineText";
+    $("btnMicDoctrine").onclick = () => toggleVoice("doctrineText");
+    $("btnVoiceLang").onclick = () => {
+      state.voiceLocale = state.voiceLocale === "zh-CN" ? "en-US" : "zh-CN";
+      $("btnVoiceLang").textContent = state.voiceLocale === "zh-CN" ? "中文" : "EN";
+    };
+  }
+
+  // ---------------- Process & Status ----------------
   function renderProcessInfo(proc) {
     if (!proc) return;
     const banner = $("processBanner");
@@ -105,6 +274,18 @@
     }
   }
 
+  function renderLlmBadge(llm) {
+    const el = $("llmBadge");
+    if (!el) return;
+    if (llm?.configured) {
+      el.className = "badge badge-ok";
+      el.textContent = `${llm.preset || llm.provider} · ${llm.model}`;
+    } else {
+      el.className = "badge badge-neutral";
+      el.textContent = "未配置 LLM";
+    }
+  }
+
   async function refreshAll() {
     const st = await apiGet("/api/status");
     state.status = st;
@@ -131,7 +312,9 @@
       fogEl.textContent = "迷雾已关闭";
     }
 
-    const pausedStr = st.paused === true ? "暂停" : st.paused === false ? `运行 ${st.speed ?? ""}` : "静态快照";
+    renderLlmBadge(st.llm);
+
+    const pausedStr = st.paused === true ? "暂停" : st.paused === false ? `运行 ${(st.speed ?? 0) + 1}x` : "静态快照";
     $("dateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
     if (st.speed !== null && st.speed !== undefined) {
       $("speedSelect").value = String(st.speed);
@@ -142,7 +325,97 @@
     renderPending(st.pending_actions || []);
     renderProcessInfo(st.process);
 
-    await Promise.all([loadMap(), loadEmpire(), loadSafety(), loadAiEmpires()]);
+    await Promise.all([loadSchedule(), loadMap(), loadEmpire(), loadSafety(), loadAiEmpires()]);
+  }
+
+  // ---------------- Unified Schedule & Agenda Tab ----------------
+  async function loadSchedule() {
+    const sc = await apiGet(`/api/schedule?empire_id=${encodeURIComponent(state.targetEmpireId || "")}`);
+    state.schedule = sc;
+    const clk = sc.clock || {};
+    $("schedClockDate").textContent = `日期 ${clk.date || "--"}（tick ${clk.tick ?? "--"}）`;
+    $("schedClockSpeed").textContent = `速率：${clk.speed_label || "未知"}｜注入：${clk.in_game ? "已连接" : "未连接（静态快照）"}`;
+    const stEl = $("schedClockState");
+    if (clk.paused === true) {
+      stEl.className = "badge badge-warn"; stEl.textContent = "已暂停";
+    } else if (clk.paused === false) {
+      stEl.className = "badge badge-ok"; stEl.textContent = "运行中";
+    } else {
+      stEl.className = "badge badge-neutral"; stEl.textContent = "静态快照";
+    }
+
+    if (sc.error || !sc.is_player) {
+      $("schedAgendaBody").innerHTML = `<div class="muted">${escapeHtml(sc.error || "非玩家帝国的日程与议程受迷雾保护。")}</div>`;
+      $("schedResearchBody").innerHTML = `<div class="muted">受迷雾保护</div>`;
+      $("schedSituationsBody").innerHTML = `<div class="muted">受迷雾保护</div>`;
+      $("schedFocusBody").innerHTML = `<div class="muted">受迷雾保护</div>`;
+      $("schedCooldownsBody").innerHTML = `<div class="muted">受迷雾保护</div>`;
+      document.querySelector("#schedIncomingTable tbody").innerHTML = `<tr><td colspan="4" class="muted">受迷雾保护</td></tr>`;
+      document.querySelector("#schedQueuesTable tbody").innerHTML = `<tr><td colspan="3" class="muted">受迷雾保护</td></tr>`;
+      document.querySelector("#schedFirstContactTable tbody").innerHTML = `<tr><td colspan="4" class="muted">受迷雾保护</td></tr>`;
+      return;
+    }
+
+    const ag = sc.council_agenda || {};
+    const pct = Math.max(0, Math.min(100, Number(ag.progress || 0)));
+    $("schedAgendaBody").innerHTML = `
+      <div><b>当前议程：</b>${escapeHtml(ag.agenda_label || ag.agenda || "无")}</div>
+      <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+      <div class="mini-meta">进度 ${pct.toFixed(1)}%｜下次选举：${escapeHtml(ag.next_election || "--")}</div>
+      ${(ag.positions || []).length ? `<div class="mini-meta">内阁席位：${ag.positions.map(p => escapeHtml(p.type || p.id)).join("、")}</div>` : ""}
+      ${(ag.cooldowns || []).length ? `<div class="mini-meta">冷却中议程：${ag.cooldowns.map(c => escapeHtml(c.label || c.key)).join("、")}</div>` : ""}
+    `;
+
+    $("schedResearchBody").innerHTML = (sc.current_research || []).map(r => `
+      <div style="margin-bottom:6px;">
+        <b>${escapeHtml(r.area)}</b>：${escapeHtml(r.label)}
+        <span class="badge badge-info">已积累 ${r.progress}</span>
+      </div>
+    `).join("") || `<div class="muted">当前无进行中科研记录。</div>`;
+
+    document.querySelector("#schedIncomingTable tbody").innerHTML = (sc.incoming_actions || []).map(a => `
+      <tr>
+        <td><b>${escapeHtml(a.action_type)}</b></td>
+        <td>${escapeHtml(a.actor_name)}</td>
+        <td>${escapeHtml(a.timeout || "--")}</td>
+        <td>${a.waiting_for_vote ? `<span class="badge badge-warn">待表决</span>` : `<span class="badge badge-info">待答复</span>`}</td>
+      </tr>
+    `).join("") || `<tr><td colspan="4" class="muted">暂无待答复外交提议。</td></tr>`;
+
+    $("schedSituationsBody").innerHTML = (sc.situations || []).map(s => `
+      <div style="margin-bottom:8px;">
+        <b>${escapeHtml(s.label || s.type)}</b> <span class="badge badge-info">阶段 ${s.stage}</span>
+        <div class="mini-meta">进度 ${s.progress}（月变动 ${s.last_month_progress >= 0 ? "+" : ""}${s.last_month_progress}）｜方案：${escapeHtml(s.approach || "--")}｜已持续 ${s.elapsed_months} 月</div>
+      </div>
+    `).join("") || `<div class="muted">暂无进行中的局势。</div>`;
+
+    document.querySelector("#schedQueuesTable tbody").innerHTML = (sc.build_queues || []).map(q => `
+      <tr>
+        <td><b>${escapeHtml(q.type)}</b></td>
+        <td>${escapeHtml(q.location_id || "--")}</td>
+        <td><span class="badge badge-info">${q.item_count} 项</span></td>
+      </tr>
+    `).join("") || `<tr><td colspan="3" class="muted">暂无活跃建造队列。</td></tr>`;
+
+    document.querySelector("#schedFirstContactTable tbody").innerHTML = (sc.first_contacts || []).map(fc => `
+      <tr>
+        <td><b>${escapeHtml(fc.code_name)}</b></td>
+        <td>${escapeHtml(fc.stage)}</td>
+        <td>${fc.clues}</td>
+        <td><span class="badge badge-warn">${fc.days_left} 天</span></td>
+      </tr>
+    `).join("") || `<tr><td colspan="4" class="muted">暂无进行中的首次接触。</td></tr>`;
+
+    $("schedFocusBody").innerHTML = (sc.focus_cards || []).map(f =>
+      `<span class="badge badge-info" style="margin:2px 4px 2px 0;">${escapeHtml(f.label || f.type)}</span>`
+    ).join("") || `<div class="muted">暂无激活焦点卡片。</div>`;
+
+    $("schedCooldownsBody").innerHTML = (sc.policy_cooldowns || []).length
+      ? `<b>政策最近修改：</b>` + sc.policy_cooldowns.map(c => `${escapeHtml(c.label)}(${escapeHtml(c.last_changed)})`).join("、")
+      : `暂无政策冷却记录。`;
+    $("schedTradesBody").innerHTML = (sc.trade_deal_schedule || []).length
+      ? `<b>活跃贸易日程：</b>` + sc.trade_deal_schedule.slice(0, 6).map(t => `${escapeHtml(t.counterparty_name)}(${escapeHtml(t.date)})`).join("、")
+      : `暂无活跃贸易协定。`;
   }
 
   function renderPending(items) {
@@ -185,7 +458,7 @@
     } else {
       appendMsg("ai", `打开启动器失败：${res.error}`);
     }
-    setTimeout(async () => renderProcessInfo(await apiGet("/api/process")), 1500);
+    setTimeout(async () => renderProcessInfo(await apiGet("/api/process?force=1")), 1500);
   };
 
   async function loadMap() {
@@ -210,7 +483,6 @@
     const cy = canvas.height / 2 + state.cam.y;
     const z = state.cam.zoom;
 
-    // Subtle astronomical coordinate rings
     ctx.strokeStyle = "rgba(186, 214, 255, 0.06)";
     ctx.lineWidth = 1;
     for (const r of [120, 240, 360]) {
@@ -287,6 +559,8 @@
     if (!best) return;
     const detail = await apiGet(`/api/system?id=${encodeURIComponent(best.id)}`);
     if (detail.error) return;
+    state.selectedSystemId = detail.id;
+    state.selectedSystemName = detail.name;
     $("sysName").textContent = `${detail.name}`;
     $("sysBody").innerHTML = `
       <div class="mini-meta">可见度：${detail.visibility === "sensor_fringe" ? "边缘未探索（已屏蔽内部细节）" : "已探索"}</div>
@@ -346,6 +620,7 @@
           ${pl.num_pops !== null ? `人口 ${pl.num_pops}｜` : ""}
           ${pl.free_housing !== null ? `空房 ${pl.free_housing}/${pl.total_housing}` : `尺寸 ${pl.size}`}
         </div>
+        ${(pl.build_queue_summary || []).length ? `<div class="mini-meta" style="color:var(--accent);">${escapeHtml(pl.build_queue_summary.join("、"))}</div>` : ""}
         ${emp.is_player ? `
           <div class="mini-meta">区划: ${Object.entries(pl.districts || {}).map(([k,v]) => `${k}×${v}`).join(", ") || "无"}</div>
           <div style="display:flex;gap:6px;">
@@ -385,7 +660,7 @@
     $("policiesGrid").innerHTML = (emp.policies || []).map(pol => `
       <div class="mini-card">
         <div class="mini-title">${escapeHtml(pol.label)}</div>
-        <div class="mini-meta">${escapeHtml(pol.key)}</div>
+        <div class="mini-meta">${escapeHtml(pol.key)}${pol.cooldown_date ? ` · 上次修改 ${escapeHtml(pol.cooldown_date)}` : ""}</div>
         <select ${emp.is_player ? "" : "disabled"} onchange="window._setPolicy('${pol.key}', this.value)" style="width:100%;border:1px solid var(--border-strong);border-radius:5px;padding:4px;">
           ${(pol.options || []).map(o => `<option value="${escapeHtml(o.key)}" ${o.key===pol.selected?"selected":""}>${escapeHtml(o.label)}</option>`).join("")}
         </select>
@@ -403,10 +678,10 @@
   window._setDirective = async (pid) => {
     const desig = $(`desig_${pid}`).value;
     const res = await apiPost("/api/action/direct", {
-      empire_id: state.targetEmpireId, kind: "planet_directive", planet_id: pid,
+      empire_id: state.targetEmpireId, kind: "set_designation", planet_id: pid,
       payload: { designation: desig }, rationale: `UI 规划星球为 ${desig}`,
     });
-    appendMsg("ai", `殖民地总督已处理规划：${JSON.stringify(res.outcomes?.map(o => o.status || o.detail) || res)}`);
+    appendMsg("ai", `星球规划指令：${res.status} — ${res.detail || res.pending_id || ""}`);
     await refreshAll();
   };
   window._pickTech = async (key) => {
@@ -464,7 +739,7 @@
   window._switchEmpire = async (eid) => {
     state.targetEmpireId = eid;
     $("targetEmpire").value = eid;
-    await Promise.all([loadEmpire(), loadSafety()]);
+    await Promise.all([loadSchedule(), loadEmpire(), loadSafety()]);
   };
 
   async function doKbSearch() {
@@ -491,14 +766,103 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  async function sendChat(customText) {
+  async function sendChat(customText, scope) {
     const text = (customText ?? $("chatInput").value).trim();
     if (!text) return;
     if (!customText) $("chatInput").value = "";
     appendMsg("user", text);
-    const res = await apiPost("/api/chat", { message: text, target_empire_id: state.targetEmpireId });
+    const res = await apiPost("/api/chat", {
+      message: text,
+      target_empire_id: state.targetEmpireId,
+      ui_context: currentUiContext(scope),
+    });
     appendMsg("ai", res.reply || res.error || "(无响应)", res.tool_traces);
     renderPending(res.pending_actions || []);
+  }
+
+  // ---------------- Native LLM Preset Modal ----------------
+  function renderPresetCards() {
+    const grid = $("llmPresetGrid");
+    const cur = state.status?.llm || {};
+    const savedSet = new Set(cur.saved_key_presets || []);
+    grid.innerHTML = state.llmPresets.map((p) => {
+      const sel = p.id === state.selectedPreset ? "selected" : "";
+      const mark = savedSet.has(p.id) ? " · 已存Key" : (!p.needs_key ? " · 免Key" : "");
+      return `
+        <button type="button" class="preset-card ${sel}" data-preset="${p.id}">
+          <div class="preset-name">${escapeHtml(p.label)}</div>
+          <div class="preset-sub">${escapeHtml(p.provider === "gemini" ? "Gemini REST" : "OpenAI 兼容")}${mark}</div>
+        </button>
+      `;
+    }).join("");
+
+    grid.querySelectorAll(".preset-card").forEach((card) => {
+      card.onclick = () => selectPreset(card.dataset.preset, false);
+    });
+  }
+
+  function populateModelList(models) {
+    const dl = $("llmModelList");
+    dl.innerHTML = (models || []).map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+  }
+
+  function selectPreset(presetId, keepExistingValues) {
+    state.selectedPreset = presetId;
+    const meta = state.llmPresets.find((p) => p.id === presetId);
+    const cur = state.status?.llm || {};
+    renderPresetCards();
+    if (!meta) return;
+
+    if (!keepExistingValues) {
+      $("llmBaseUrl").value = meta.base_url || "";
+      $("llmModel").value = (cur.preset === presetId && cur.model) ? cur.model : (meta.default_model || "");
+    }
+    $("llmApiKey").placeholder = meta.key_placeholder || "API Key";
+    $("llmApiKey").value = "";
+    populateModelList(meta.models || []);
+
+    const mask = (cur.saved_key_masks || {})[presetId];
+    $("llmKeyStatus").textContent = mask
+      ? `已记忆该服务商 Key：${mask}（留空则继续使用）`
+      : meta.doc_hint || "";
+    $("llmTestResult").classList.add("hidden");
+  }
+
+  async function openLlmModal() {
+    const data = await apiGet("/api/config/llm/presets");
+    state.llmPresets = data.presets || [];
+    const cur = data.current || {};
+    state.status = state.status || {};
+    state.status.llm = cur;
+    state.selectedPreset = cur.preset || "deepseek";
+    $("llmBaseUrl").value = cur.base_url || "";
+    $("llmModel").value = cur.model || "";
+    selectPreset(state.selectedPreset, true);
+    $("llmModal").classList.remove("hidden");
+  }
+
+  function showTestResult(res) {
+    const box = $("llmTestResult");
+    box.classList.remove("hidden", "ok", "err", "loading");
+    if (res.ok) {
+      box.classList.add("ok");
+      box.textContent = `✓ 连通成功！延迟 ${res.latency_ms} ms｜模型 ${res.model}｜回复：${res.reply_preview}`;
+    } else {
+      box.classList.add("err");
+      box.textContent = `✕ 连接失败（${res.latency_ms || 0} ms）：${res.error || "未知错误"}${res.hint ? `\n建议：${res.hint}` : ""}`;
+    }
+  }
+
+  function collectLlmPayload(extra) {
+    const meta = state.llmPresets.find((p) => p.id === state.selectedPreset) || {};
+    return {
+      preset: state.selectedPreset,
+      provider: meta.provider || "openai_compatible",
+      base_url: $("llmBaseUrl").value.trim(),
+      model: $("llmModel").value.trim(),
+      api_key: $("llmApiKey").value.trim(),
+      ...(extra || {}),
+    };
   }
 
   function openMcpModal() {
@@ -516,27 +880,55 @@
     $("mcpModal").classList.remove("hidden");
   }
 
-  // Wire events
-  document.querySelectorAll(".tab").forEach(btn => {
+  // ---------------- Wire Events ----------------
+  document.querySelectorAll(".tab").forEach((btn) => {
     btn.onclick = () => {
-      document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
+      state.activeTab = btn.dataset.tab;
       $(`tab-${btn.dataset.tab}`).classList.add("active");
       if (btn.dataset.tab === "map") drawGalaxy();
+      if (btn.dataset.tab === "schedule") loadSchedule();
     };
   });
 
   $("targetEmpire").onchange = (e) => window._switchEmpire(e.target.value);
   $("btnOpenLauncher").onclick = window._openLauncher;
   $("btnHeroOpenLauncher").onclick = window._openLauncher;
-  $("btnRefreshProcess").onclick = async () => renderProcessInfo(await apiGet("/api/process"));
-  $("btnPause").onclick = async () => { await apiPost("/api/clock", { action: "pause" }); refreshAll(); };
-  $("btnResume").onclick = async () => { await apiPost("/api/clock", { action: "resume" }); refreshAll(); };
-  $("speedSelect").onchange = async (e) => {
-    await apiPost("/api/clock", { action: "speed", speed: Number(e.target.value) });
-    refreshAll();
+  $("btnRefreshProcess").onclick = async () => renderProcessInfo(await apiGet("/api/process?force=1"));
+
+  const doClock = async (body) => {
+    const r = await apiPost("/api/clock", body);
+    if (!r.ok && r.detail) appendMsg("ai", `时钟控制：${r.detail}`);
+    await refreshAll();
   };
+  $("btnPause").onclick = () => doClock({ action: "pause" });
+  $("btnResume").onclick = () => doClock({ action: "resume" });
+  $("speedSelect").onchange = (e) => doClock({ action: "speed", speed: Number(e.target.value) });
+  $("btnSchedPause").onclick = () => doClock({ action: "pause" });
+  $("btnSchedResume").onclick = () => doClock({ action: "resume" });
+  document.querySelectorAll("[data-speed]").forEach((b) => {
+    b.onclick = () => doClock({ action: "speed", speed: Number(b.dataset.speed) });
+  });
+
+  $("btnFinishAgenda").onclick = async () => {
+    const r = await apiPost("/api/action/direct", {
+      empire_id: state.targetEmpireId, kind: "finish_agenda",
+      summary: "完成当前内阁议程", rationale: "UI 完成内阁议程",
+    });
+    appendMsg("ai", `议程指令：${r.status} — ${r.detail || r.pending_id || ""}`);
+    await refreshAll();
+  };
+  $("btnEarlyFinishAgenda").onclick = async () => {
+    const r = await apiPost("/api/action/direct", {
+      empire_id: state.targetEmpireId, kind: "early_finish_agenda",
+      summary: "提前结束当前内阁议程", rationale: "UI 提前结束内阁议程",
+    });
+    appendMsg("ai", `议程指令：${r.status} — ${r.detail || r.pending_id || ""}`);
+    await refreshAll();
+  };
+
   $("btnSync").onclick = async () => {
     const r = await apiPost("/api/clock", { action: "sync" });
     appendMsg("ai", r.ok ? `已同步快照：${r.date} (${r.synced_via})` : `同步失败：${r.error}`);
@@ -553,14 +945,18 @@
   $("chatInput").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
   };
-  document.querySelectorAll(".chip").forEach(c => { c.onclick = () => sendChat(c.dataset.q); });
+  document.querySelectorAll(".chip").forEach((c) => { c.onclick = () => sendChat(c.dataset.q); });
 
   $("btnKbSearch").onclick = doKbSearch;
   $("btnAskAiEvent").onclick = () => {
     const q = $("kbQuery").value.trim();
-    if (q) sendChat(`请查阅事件/机制 "${q}" 的本地脚本和 Wiki，按我的执政方针与帝国思潮推荐最合适的选择。`);
+    if (q) sendChat(`请查阅事件/机制 "${q}" 的本地脚本和 Wiki，按我的执政方针与帝国思潮推荐最合适的选择。`, "events");
   };
-  $("btnCloseInspector").onclick = () => $("systemInspector").classList.add("hidden");
+  $("btnCloseInspector").onclick = () => {
+    state.selectedSystemId = null;
+    state.selectedSystemName = null;
+    $("systemInspector").classList.add("hidden");
+  };
   $("btnResetMap").onclick = () => { state.cam = { x: 0, y: 0, zoom: 1.25 }; drawGalaxy(); };
 
   const canvas = $("galaxyCanvas");
@@ -594,28 +990,48 @@
     } catch {}
   };
 
-  $("btnLlmSettings").onclick = () => {
-    const llm = state.status?.llm || {};
-    $("llmProvider").value = llm.provider || "openai_compatible";
-    $("llmBaseUrl").value = llm.base_url || "https://api.deepseek.com/v1";
-    $("llmModel").value = llm.model || "deepseek-chat";
-    $("llmApiKey").value = "";
-    $("llmModal").classList.remove("hidden");
-  };
+  $("btnLlmSettings").onclick = openLlmModal;
+  $("llmBadge").onclick = openLlmModal;
   $("btnCloseLlm").onclick = () => $("llmModal").classList.add("hidden");
+  $("btnTestLlm").onclick = async () => {
+    const box = $("llmTestResult");
+    box.classList.remove("hidden", "ok", "err");
+    box.classList.add("loading");
+    box.textContent = "正在测试连通性…";
+    const res = await apiPost("/api/config/llm/test", collectLlmPayload());
+    showTestResult(res);
+  };
+  $("btnRefreshModels").onclick = async () => {
+    $("btnRefreshModels").textContent = "读取中…";
+    const res = await apiPost("/api/config/llm/models", collectLlmPayload());
+    $("btnRefreshModels").textContent = "刷新模型";
+    if (res.ok && res.models?.length) {
+      populateModelList(res.models);
+      showTestResult({ ok: true, latency_ms: 0, model: `${res.models.length} 个模型`, reply_preview: res.models.slice(0, 5).join(", ") });
+    } else {
+      showTestResult({ ok: false, latency_ms: 0, error: res.error || "未能获取到模型列表", hint: "可直接在输入框中手动填写模型 ID。" });
+    }
+  };
   $("btnSaveLlm").onclick = async () => {
-    await apiPost("/api/config/llm", {
-      provider: $("llmProvider").value,
-      base_url: $("llmBaseUrl").value,
-      model: $("llmModel").value,
-      api_key: $("llmApiKey").value,
-    });
-    $("llmModal").classList.add("hidden");
-    appendMsg("ai", "LLM 设置已保存。");
-    refreshAll();
+    const box = $("llmTestResult");
+    box.classList.remove("hidden", "ok", "err");
+    box.classList.add("loading");
+    box.textContent = "正在保存并测试连通性…";
+    const res = await apiPost("/api/config/llm", collectLlmPayload({ test: true }));
+    renderLlmBadge(res.llm);
+    if (state.status) state.status.llm = res.llm;
+    if (res.test_result) {
+      showTestResult(res.test_result);
+      if (res.test_result.ok) {
+        appendMsg("ai", `LLM 已绑定并测试通过：${res.llm.preset} · ${res.llm.model}（${res.test_result.latency_ms} ms）`);
+      }
+    } else {
+      $("llmModal").classList.add("hidden");
+    }
   };
 
-  appendMsg("ai", "欢迎来到 Stellaris Council。已默认启用战争迷雾防作弊掩码。你可以先在左侧点击「打开 Paradox 启动器」挂载注入桥进入游戏，或通过右上角「MCP 接入」让外部 Agent 连接操控。");
+  mountVoiceBars();
+  appendMsg("ai", "欢迎来到 Stellaris Council。已默认启用战争迷雾防作弊掩码、1:1 日程/议程同步视图与纯玩家合法原生指令。每个子窗口顶部都配有 🎤 语音输入栏，你可以随时口述指导 AI。");
   refreshAll();
   window.addEventListener("resize", drawGalaxy);
 })();

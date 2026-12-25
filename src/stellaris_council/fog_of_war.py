@@ -145,7 +145,16 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
     masked_empires: Dict[str, Empire] = {}
     for eid, emp in state.empires.items():
         if eid == vid:
-            masked_empires[eid] = copy.deepcopy(emp)
+            me = copy.deepcopy(emp)
+            # Filter viewer's own relation rows to drop uncontacted country IDs
+            me.relations = [
+                r
+                for r in emp.relations
+                if r.get("communications")
+                or r.get("contact")
+                or str(r.get("country") or "") in communicated
+            ]
+            masked_empires[eid] = me
             continue
         if eid not in communicated:
             continue
@@ -169,6 +178,12 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         me.visible_fleet_ids = []
         me.intel_by_country = {}
         me.casus_belli = []
+        me.council_agenda = {}
+        me.policy_cooldowns = {}
+        me.focus_cards = []
+        me.incoming_actions = []
+        me.first_contacts = []
+        me.build_queues = []
         me.trade_deal_ids = [
             td_id
             for td_id, td in state.trade_deals.items()
@@ -281,10 +296,19 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         if vid in (td.first_country, td.second_country)
     }
 
-    # 4. Mask messages/audit/wars to avoid uncontacted spoilers.
-    masked_wars: List[Dict[str, object]] = [
-        w for w in state.wars if str(w.get("name", "")) != ""
-    ]
+    # 4. Mask wars so uncontacted wars between unknown empires never leak.
+    masked_wars: List[Dict[str, object]] = []
+    for w in state.wars:
+        if str(w.get("name", "")) == "":
+            continue
+        attackers = {str(x) for x in (w.get("attackers") or [])}
+        defenders = {str(x) for x in (w.get("defenders") or [])}
+        if attackers or defenders:
+            if (attackers | defenders) & communicated:
+                masked_wars.append(copy.deepcopy(w))
+        else:
+            # Legacy fixtures without participant lists: keep only when no strict fog
+            continue
 
     return GameState(
         turn=state.turn,

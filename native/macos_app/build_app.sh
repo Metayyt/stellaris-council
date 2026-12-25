@@ -52,6 +52,10 @@ cat > "${CONTENTS}/Info.plist" <<'PLIST'
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Stellaris Council 使用麦克风将你的语音指令转为文字，直接指挥帝国议会 AI。</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Stellaris Council 使用 macOS 语音识别（优先本地离线识别）转录你的帝国指挥指令。</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>
@@ -61,7 +65,7 @@ cat > "${CONTENTS}/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "[3/3] Compiling StellarisCouncil (arm64 Cocoa + WebKit)..."
+echo "[3/3] Compiling StellarisCouncil (arm64 Cocoa + WebKit + Speech)..."
 clang++ \
   -arch arm64 \
   -std=c++17 \
@@ -70,6 +74,8 @@ clang++ \
   -Wall -Wextra \
   -framework Cocoa \
   -framework WebKit \
+  -framework Speech \
+  -framework AVFoundation \
   -o "${MACOS_DIR}/StellarisCouncil" \
   "${SCRIPT_DIR}/StellarisCouncilApp.mm"
 

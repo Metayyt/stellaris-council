@@ -1,10 +1,14 @@
-// Stellaris Council — Native macOS Desktop Application (WKWebView wrapper)
+// Stellaris Council — Native macOS Desktop Application (WKWebView + Speech.framework)
 //
-// Starts (or attaches to) the local Python Web Console (127.0.0.1), keeps full
-// macOS Edit/Game/View menus, supports Cmd+C/V/A in web inputs, and cleanly
-// stops its spawned server on Quit.
+// Starts (or attaches to) the local Python Web Console (127.0.0.1), provides
+// native macOS menus (Cmd+C/V/X/A/Q/L/S/R), bridges native macOS voice input
+// (AVAudioEngine + SFSpeechRecognizer, preferring on-device recognition) into
+// every web sub-window via WKScriptMessageHandler ("voiceInput"), and stops
+// its spawned server cleanly on Quit.
 
+#import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
+#import <Speech/Speech.h>
 #import <WebKit/WebKit.h>
 
 #include <arpa/inet.h>
@@ -12,12 +16,20 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-@interface AppDelegate : NSObject <NSApplicationDelegate, WKNavigationDelegate>
+@interface AppDelegate : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler>
 @property (strong) NSWindow* window;
 @property (strong) WKWebView* webView;
 @property (strong) NSTask* serverTask;
 @property (assign) int port;
 @property (strong) NSString* repoRoot;
+
+// Native macOS speech recognition
+@property (strong) AVAudioEngine* audioEngine;
+@property (strong) SFSpeechRecognizer* speechRecognizer;
+@property (strong) SFSpeechAudioBufferRecognitionRequest* recognitionRequest;
+@property (strong) SFSpeechRecognitionTask* recognitionTask;
+@property (copy) NSString* activeVoiceTargetId;
+@property (assign) BOOL isRecording;
 @end
 
 static BOOL IsPortOpen(int port) {
@@ -34,7 +46,7 @@ static BOOL IsPortOpen(int port) {
 
 static BOOL IsUpdatedCouncilRunning(int port) {
     if (!IsPortOpen(port)) return NO;
-    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/api/process", port]];
+    NSURL* url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/api/schedule", port]];
     NSURLRequest* req = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:1.0];
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     __block BOOL ok = NO;
@@ -43,7 +55,7 @@ static BOOL IsUpdatedCouncilRunning(int port) {
             NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
             if (http.statusCode == 200) {
                 NSDictionary* json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-                if ([json isKindOfClass:[NSDictionary class]] && json[@"diagnosis"] != nil) {
+                if ([json isKindOfClass:[NSDictionary class]] && json[@"clock"] != nil) {
                     ok = YES;
                 }
             }
@@ -59,7 +71,6 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 
 - (NSString*)resolveRepoRoot {
     NSString* bundlePath = [[NSBundle mainBundle] bundlePath];
-    // Expected layout: <repo>/Stellaris Council.app
     NSString* parent = [bundlePath stringByDeletingLastPathComponent];
     NSString* marker = [parent stringByAppendingPathComponent:@"src/stellaris_council/web_ui.py"];
     if ([[NSFileManager defaultManager] fileExistsAtPath:marker]) {
@@ -68,10 +79,181 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     return @"/Users/yuyuetao/Documents/game/stellaris-council";
 }
 
+- (void)emitVoiceEvent:(NSDictionary*)payload {
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!data) return;
+    NSString* json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString* js = [NSString stringWithFormat:@"if (window.__onNativeVoiceEvent) window.__onNativeVoiceEvent(%@);", json];
+        [self.webView evaluateJavaScript:js completionHandler:nil];
+    });
+}
+
+- (void)stopNativeVoice {
+    if (self.audioEngine && self.audioEngine.isRunning) {
+        [self.audioEngine stop];
+        [self.audioEngine.inputNode removeTapOnBus:0];
+    }
+    if (self.recognitionRequest) {
+        [self.recognitionRequest endAudio];
+    }
+    if (self.recognitionTask) {
+        [self.recognitionTask cancel];
+    }
+    NSString* tid = self.activeVoiceTargetId ?: @"";
+    BOOL wasRecording = self.isRecording;
+    self.recognitionRequest = nil;
+    self.recognitionTask = nil;
+    self.isRecording = NO;
+    self.activeVoiceTargetId = nil;
+    if (wasRecording) {
+        [self emitVoiceEvent:@{ @"type": @"end", @"targetId": tid }];
+    }
+}
+
+- (void)beginRecognitionWithLocale:(NSString*)localeId targetId:(NSString*)targetId {
+    [self stopNativeVoice];
+
+    NSLocale* locale = [NSLocale localeWithLocaleIdentifier:(localeId.length > 0 ? localeId : @"zh-CN")];
+    self.speechRecognizer = [[SFSpeechRecognizer alloc] initWithLocale:locale];
+    if (!self.speechRecognizer || !self.speechRecognizer.available) {
+        [self emitVoiceEvent:@{
+            @"type": @"error",
+            @"targetId": targetId ?: @"",
+            @"error": [NSString stringWithFormat:@"语音识别服务暂不可用（locale=%@）", localeId ?: @"zh-CN"],
+        }];
+        return;
+    }
+
+    if (!self.audioEngine) {
+        self.audioEngine = [[AVAudioEngine alloc] init];
+    }
+
+    self.recognitionRequest = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
+    self.recognitionRequest.shouldReportPartialResults = YES;
+    if (@available(macOS 13.0, *)) {
+        if (self.speechRecognizer.supportsOnDeviceRecognition) {
+            self.recognitionRequest.requiresOnDeviceRecognition = YES;
+        }
+    }
+
+    AVAudioInputNode* inputNode = self.audioEngine.inputNode;
+    AVAudioFormat* format = [inputNode outputFormatForBus:0];
+    if (format.sampleRate == 0 || format.channelCount == 0) {
+        [self emitVoiceEvent:@{
+            @"type": @"error",
+            @"targetId": targetId ?: @"",
+            @"error": @"未检测到可用麦克风输入设备，请检查系统声音设置。",
+        }];
+        return;
+    }
+
+    self.activeVoiceTargetId = targetId ?: @"";
+    self.isRecording = YES;
+    [self emitVoiceEvent:@{ @"type": @"start", @"targetId": self.activeVoiceTargetId }];
+
+    __weak AppDelegate* weakSelf = self;
+    self.recognitionTask = [self.speechRecognizer
+        recognitionTaskWithRequest:self.recognitionRequest
+                     resultHandler:^(SFSpeechRecognitionResult* result, NSError* error) {
+        AppDelegate* strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSString* tid = strongSelf.activeVoiceTargetId ?: @"";
+        if (result) {
+            NSString* text = result.bestTranscription.formattedString ?: @"";
+            [strongSelf emitVoiceEvent:@{
+                @"type": result.isFinal ? @"final" : @"partial",
+                @"targetId": tid,
+                @"text": text,
+            }];
+            if (result.isFinal) {
+                [strongSelf stopNativeVoice];
+                return;
+            }
+        }
+        if (error && strongSelf.isRecording) {
+            [strongSelf emitVoiceEvent:@{
+                @"type": @"error",
+                @"targetId": tid,
+                @"error": error.localizedDescription ?: @"speech error",
+            }];
+            [strongSelf stopNativeVoice];
+        }
+    }];
+
+    [inputNode removeTapOnBus:0];
+    [inputNode installTapOnBus:0
+                    bufferSize:1024
+                        format:format
+                         block:^(AVAudioPCMBuffer* buffer, AVAudioTime* when) {
+        (void)when;
+        [weakSelf.recognitionRequest appendAudioPCMBuffer:buffer];
+    }];
+
+    [self.audioEngine prepare];
+    NSError* startErr = nil;
+    if (![self.audioEngine startAndReturnError:&startErr]) {
+        [self emitVoiceEvent:@{
+            @"type": @"error",
+            @"targetId": self.activeVoiceTargetId,
+            @"error": startErr.localizedDescription ?: @"无法启动麦克风采集",
+        }];
+        [self stopNativeVoice];
+    }
+}
+
+- (void)startNativeVoiceWithLocale:(NSString*)localeId targetId:(NSString*)targetId {
+    __weak AppDelegate* weakSelf = self;
+    [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppDelegate* strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (status != SFSpeechRecognizerAuthorizationStatusAuthorized) {
+                [strongSelf emitVoiceEvent:@{
+                    @"type": @"error",
+                    @"targetId": targetId ?: @"",
+                    @"error": @"未授予语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别 & 麦克风」中允许 Stellaris Council。",
+                }];
+                return;
+            }
+            [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    AppDelegate* s2 = weakSelf;
+                    if (!s2) return;
+                    if (!granted) {
+                        [s2 emitVoiceEvent:@{
+                            @"type": @"error",
+                            @"targetId": targetId ?: @"",
+                            @"error": @"未授予麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」中允许 Stellaris Council。",
+                        }];
+                        return;
+                    }
+                    [s2 beginRecognitionWithLocale:localeId targetId:targetId];
+                });
+            }];
+        });
+    }];
+}
+
+- (void)userContentController:(WKUserContentController*)controller
+      didReceiveScriptMessage:(WKScriptMessage*)message {
+    (void)controller;
+    if (![message.name isEqualToString:@"voiceInput"]) return;
+    if (![message.body isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary* body = (NSDictionary*)message.body;
+    NSString* action = [body[@"action"] isKindOfClass:[NSString class]] ? body[@"action"] : @"";
+    if ([action isEqualToString:@"start"]) {
+        NSString* locale = [body[@"locale"] isKindOfClass:[NSString class]] ? body[@"locale"] : @"zh-CN";
+        NSString* targetId = [body[@"targetId"] isKindOfClass:[NSString class]] ? body[@"targetId"] : @"";
+        [self startNativeVoiceWithLocale:locale targetId:targetId];
+    } else if ([action isEqualToString:@"stop"]) {
+        [self stopNativeVoice];
+    }
+}
+
 - (void)setupMenus {
     NSMenu* mainMenu = [[NSMenu alloc] init];
 
-    // App menu
     NSMenuItem* appItem = [[NSMenuItem alloc] init];
     NSMenu* appMenu = [[NSMenu alloc] initWithTitle:@"Stellaris Council"];
     [appMenu addItemWithTitle:@"关于 Stellaris Council" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
@@ -80,7 +262,6 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [appItem setSubmenu:appMenu];
     [mainMenu addItem:appItem];
 
-    // Game menu
     NSMenuItem* gameItem = [[NSMenuItem alloc] init];
     NSMenu* gameMenu = [[NSMenu alloc] initWithTitle:@"游戏"];
     NSMenuItem* openLauncher = [[NSMenuItem alloc] initWithTitle:@"打开 Paradox 启动器（挂载注入）" action:@selector(openParadoxLauncher:) keyEquivalent:@"l"];
@@ -92,7 +273,6 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [gameItem setSubmenu:gameMenu];
     [mainMenu addItem:gameItem];
 
-    // Edit menu (essential for Cmd+C/V/X/A inside WKWebView inputs)
     NSMenuItem* editItem = [[NSMenuItem alloc] init];
     NSMenu* editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
     [editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
@@ -105,7 +285,6 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [editItem setSubmenu:editMenu];
     [mainMenu addItem:editItem];
 
-    // View menu
     NSMenuItem* viewItem = [[NSMenuItem alloc] init];
     NSMenu* viewMenu = [[NSMenu alloc] initWithTitle:@"视图"];
     NSMenuItem* reloadItem = [[NSMenuItem alloc] initWithTitle:@"重新加载控制台" action:@selector(reloadWebView:) keyEquivalent:@"r"];
@@ -133,13 +312,11 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 }
 
 - (int)startOrAttachBackend {
-    // Reuse an already-running updated server if present
     for (int candidate = 8765; candidate <= 8775; ++candidate) {
         if (IsUpdatedCouncilRunning(candidate)) {
             return candidate;
         }
     }
-    // Otherwise pick the first free port starting at 8765
     int chosen = 8765;
     while (chosen <= 8790 && IsPortOpen(chosen)) {
         ++chosen;
@@ -171,7 +348,7 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [self setupMenus];
     self.port = [self startOrAttachBackend];
 
-    NSRect frame = NSMakeRect(0, 0, 1380, 860);
+    NSRect frame = NSMakeRect(0, 0, 1420, 880);
     self.window = [[NSWindow alloc]
         initWithContentRect:frame
                   styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
@@ -181,6 +358,15 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [self.window center];
 
     WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
+    WKUserContentController* ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:self name:@"voiceInput"];
+    WKUserScript* flagScript = [[WKUserScript alloc]
+        initWithSource:@"window.__STELLARIS_NATIVE_VOICE__ = true;"
+         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+      forMainFrameOnly:YES];
+    [ucc addUserScript:flagScript];
+    config.userContentController = ucc;
+
     self.webView = [[WKWebView alloc] initWithFrame:frame configuration:config];
     self.webView.navigationDelegate = self;
     self.window.contentView = self.webView;
@@ -198,6 +384,7 @@ static BOOL IsUpdatedCouncilRunning(int port) {
 
 - (void)applicationWillTerminate:(NSNotification*)notification {
     (void)notification;
+    [self stopNativeVoice];
     if (self.serverTask && [self.serverTask isRunning]) {
         [self.serverTask terminate];
         [self.serverTask waitUntilExit];

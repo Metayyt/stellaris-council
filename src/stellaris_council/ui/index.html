@@ -19,6 +19,7 @@
     <div class="telemetry-strip">
       <span id="bridgeBadge" class="badge badge-warn">检测进程中…</span>
       <span id="fogBadge" class="badge badge-fog">战争迷雾防作弊</span>
+      <span id="llmBadge" class="badge badge-neutral" style="cursor:pointer;" title="点击配置 LLM">未配置 LLM</span>
       <span id="dateBadge" class="badge badge-neutral">日期 --</span>
       <label class="empire-picker">
         <span>目标</span>
@@ -51,6 +52,7 @@
     <section class="center-pane">
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="launcher">启动器与进程诊断</button>
+        <button class="tab" data-tab="schedule">议程与日程</button>
         <button class="tab" data-tab="map">已知星图</button>
         <button class="tab" data-tab="economy">经济与贸易防断</button>
         <button class="tab" data-tab="governance">政策・法令・科技・星球</button>
@@ -60,6 +62,7 @@
 
       <!-- Launcher & Live Process Diagnostics Tab -->
       <div id="tab-launcher" class="tab-panel active">
+        <div class="voice-bar" data-scope="launcher" data-placeholder="用语音或文字指导启动器/诊断（例如：检查当前游戏有没有注入成功）…"></div>
         <div class="launcher-hero">
           <div>
             <h2>Paradox 启动器控制端</h2>
@@ -98,8 +101,91 @@
         </div>
       </div>
 
+      <!-- Unified Schedule & Council Agenda Tab (1:1 parity with LLM & MCP) -->
+      <div id="tab-schedule" class="tab-panel">
+        <div class="voice-bar" data-scope="schedule" data-placeholder="语音或文字指导议程/日程/游戏速率（例如：暂停游戏，评估当前议程进度和快过期的外交提议）…"></div>
+
+        <div id="scheduleClockBanner" class="clock-banner card">
+          <div class="clock-banner-info">
+            <span id="schedClockState" class="badge badge-neutral">--</span>
+            <span id="schedClockDate" class="clock-date">日期 --</span>
+            <span id="schedClockSpeed" class="muted">速率 --</span>
+          </div>
+          <div class="clock-banner-actions">
+            <button class="btn btn-xs" id="btnSchedPause">暂停</button>
+            <button class="btn btn-xs btn-primary" id="btnSchedResume">继续</button>
+            <button class="btn btn-xs" data-speed="0">1x</button>
+            <button class="btn btn-xs" data-speed="1">2x</button>
+            <button class="btn btn-xs" data-speed="2">3x</button>
+            <button class="btn btn-xs" data-speed="3">4x</button>
+            <button class="btn btn-xs" data-speed="4">5x</button>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <div class="row-between">
+              <h3>内阁议程（Council Agenda）</h3>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-xs btn-primary" id="btnFinishAgenda">完成议程</button>
+                <button class="btn btn-xs" id="btnEarlyFinishAgenda">提前结束</button>
+              </div>
+            </div>
+            <div id="schedAgendaBody" class="muted">读取中…</div>
+          </div>
+          <div class="card">
+            <h3>当前科研进度</h3>
+            <div id="schedResearchBody" class="muted">读取中…</div>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3>待答复外交提议（含截止日期）</h3>
+            <table class="data-table" id="schedIncomingTable">
+              <thead><tr><th>提议类型</th><th>发起帝国</th><th>截止日期</th><th>状态</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3>进行中的局势（Situations）</h3>
+            <div id="schedSituationsBody" class="muted">暂无局势。</div>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3>活跃建造队列</h3>
+            <table class="data-table" id="schedQueuesTable">
+              <thead><tr><th>类型</th><th>位置 ID</th><th>排队数量</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3>首次接触倒计时（无身份剧透）</h3>
+            <table class="data-table" id="schedFirstContactTable">
+              <thead><tr><th>代号</th><th>阶段</th><th>线索</th><th>剩余天数</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3>帝国焦点任务（Focus Cards）</h3>
+            <div id="schedFocusBody" class="muted">暂无激活焦点。</div>
+          </div>
+          <div class="card">
+            <h3>政策冷却与贸易协定日程</h3>
+            <div id="schedCooldownsBody" class="muted">暂无政策变更记录。</div>
+            <div id="schedTradesBody" class="muted" style="margin-top:8px;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- Galaxy Map Tab (Prussian Astronomical Indigo Canvas ONLY) -->
       <div id="tab-map" class="tab-panel tab-map">
+        <div class="voice-bar voice-bar-flush" data-scope="map" data-placeholder="语音或文字指导星图扩张/咽喉防线（例如：找出西北边境最关键的咽喉星系）…"></div>
         <div class="map-toolbar">
           <span id="mapSummary">加载星图中…</span>
           <div class="map-legend">
@@ -119,12 +205,14 @@
               <button id="btnCloseInspector" class="btn btn-xs">关闭</button>
             </div>
             <div id="sysBody"></div>
+            <div class="voice-bar voice-bar-compact" data-scope="system_inspector" data-placeholder="针对该星系发指令…"></div>
           </aside>
         </div>
       </div>
 
       <!-- Economy & Trade Guard Tab -->
       <div id="tab-economy" class="tab-panel">
+        <div class="voice-bar" data-scope="economy" data-placeholder="语音或文字指导经济与贸易护栏（例如：哪些资源快见底，会不会弄断贸易协定）…"></div>
         <div class="panel-stack">
           <div class="card">
             <h3>月度贸易协定防断护栏</h3>
@@ -147,6 +235,7 @@
 
       <!-- Governance Tab -->
       <div id="tab-governance" class="tab-panel">
+        <div class="voice-bar" data-scope="governance" data-placeholder="语音或文字指导政策/法令/科技/殖民地（例如：把科研放在第一位，检查哪些法令可以安全开启）…"></div>
         <div class="sub-section">
           <h3>殖民地与确定性总督</h3>
           <div id="planetsGrid" class="cards-grid"></div>
@@ -167,6 +256,7 @@
 
       <!-- Events & Wiki Tab -->
       <div id="tab-events" class="tab-panel">
+        <div class="voice-bar" data-scope="events" data-placeholder="语音或文字查事件/百科并让 AI 权衡利弊（例如：查一下 Rubricator 最优路线）…"></div>
         <div class="card">
           <h3>事件脚本与在线 Stellaris Wiki 查证</h3>
           <p class="muted">隐藏的未来引擎定时事件已被屏蔽，只显示你实际可见的线索与可查询的百科机制。</p>
@@ -190,6 +280,7 @@
 
       <!-- AI Empires Tab -->
       <div id="tab-ai" class="tab-panel">
+        <div class="voice-bar" data-scope="ai" data-placeholder="语音或文字指导外交与情报（例如：谁对我们威胁最大，是否需要加强备战）…"></div>
         <div class="card">
           <h3>已建交电脑帝国情报</h3>
           <p class="muted">未建交帝国已完全隐藏；已建交帝国按真实情报等级（intel）展示相对实力与政体信息，低于 90 不泄露精确数值。</p>
@@ -207,11 +298,14 @@
       <div class="doctrine-box">
         <div class="row-between">
           <h3>执政方针</h3>
-          <select id="executionMode">
-            <option value="advise">仅建议（手动确认）</option>
-            <option value="semi_auto">半自动护栏（推荐）</option>
-            <option value="full_auto">全自动托管（过护栏）</option>
-          </select>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button class="mic-btn mic-btn-sm" id="btnMicDoctrine" title="语音口述执政方针">🎤</button>
+            <select id="executionMode">
+              <option value="advise">仅建议（手动确认）</option>
+              <option value="semi_auto">半自动护栏（推荐）</option>
+              <option value="full_auto">全自动托管（过护栏）</option>
+            </select>
+          </div>
         </div>
         <textarea id="doctrineText" rows="3" placeholder="告诉 LLM 你的执政方针、外交风格与胜利路线…"></textarea>
         <button id="btnSaveDoctrine" class="btn btn-sm btn-primary" style="width:100%;">保存执政方针</button>
@@ -228,11 +322,14 @@
       <div class="chat-box">
         <div class="chat-messages" id="chatMessages"></div>
         <div class="quick-chips">
+          <button class="chip" data-q="查看当前日程、内阁议程、科研和快过期的外交提议">日程与议程</button>
           <button class="chip" data-q="基于当前已知星图与已建交帝国分析局势与咽喉">已知局势</button>
           <button class="chip" data-q="检查资源库存与贸易协定安全，给出不弄断贸易协定的建议">贸易防断</button>
-          <button class="chip" data-q="按我的执政方针规划当前殖民地分工与下一步科技">内政规划</button>
+          <button class="chip" data-q="先暂停游戏，再按执政方针规划当前殖民地和科研">暂停并规划</button>
         </div>
         <div class="chat-input-row">
+          <button class="mic-btn" id="btnMicChat" title="语音输入指令">🎤</button>
+          <button class="btn btn-xs" id="btnVoiceLang" title="切换语音识别语言">中文</button>
           <textarea id="chatInput" rows="2" placeholder="向帝国战略议会下达指令，或询问局势…"></textarea>
           <button id="btnSendChat" class="btn btn-primary">发送</button>
         </div>
@@ -244,7 +341,7 @@
   <div id="mcpModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <h3>MCP 外部 Agent 接入配置</h3>
-      <p class="muted">可直连 Cursor、Codex、Gemini CLI、Windsurf 或任意支持 MCP 的智能体。默认启用战争迷雾防作弊掩码与贸易防断护栏。</p>
+      <p class="muted">可直连 Cursor、Codex、Gemini CLI、Windsurf 或任意支持 MCP 的智能体。默认启用战争迷雾防作弊掩码、1:1 日程视图与玩家合法原生指令。</p>
       <div class="modal-label">实时 HTTP MCP 端点（本应用打开期间可用）</div>
       <pre id="mcpHttpUrl" class="code-box"></pre>
       <div class="modal-label">stdio 配置（推荐，支持完整读写操控）</div>
@@ -256,23 +353,40 @@
     </div>
   </div>
 
-  <!-- LLM Settings Modal -->
+  <!-- Native LLM Settings Modal -->
   <div id="llmModal" class="modal hidden">
-    <div class="modal-card">
-      <h3>LLM 接口设置</h3>
-      <p class="muted">支持 OpenAI 兼容接口（DeepSeek / OpenAI / Qwen / OpenRouter / 本地 Ollama）与 Google Gemini。</p>
-      <label>Provider
-        <select id="llmProvider">
-          <option value="openai_compatible">OpenAI 兼容（DeepSeek / OpenAI / Qwen / OpenRouter / Ollama）</option>
-          <option value="gemini">Google Gemini REST</option>
-        </select>
+    <div class="modal-card modal-wide">
+      <h3>LLM 原生绑定设置</h3>
+      <p class="muted">选择服务商 → 填入 API Key → 点击「测试连通性」验证即可使用。各服务商 Key 会单独记忆在本地 <code>0600</code> 权限配置文件中。</p>
+
+      <div id="llmPresetGrid" class="preset-grid"></div>
+
+      <div class="llm-form-grid">
+        <label>Base URL
+          <input id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" />
+        </label>
+        <label>Model（可手填或点击刷新下拉选择）
+          <div style="display:flex;gap:6px;">
+            <input id="llmModel" list="llmModelList" placeholder="deepseek-chat" style="flex:1;" />
+            <datalist id="llmModelList"></datalist>
+            <button id="btnRefreshModels" class="btn btn-sm" type="button">刷新模型</button>
+          </div>
+        </label>
+      </div>
+
+      <label>API Key（留空保持该服务商已存 Key；本地 Ollama 无需填写）
+        <input id="llmApiKey" type="password" placeholder="sk-..." />
       </label>
-      <label>Base URL <input id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" /></label>
-      <label>Model <input id="llmModel" placeholder="deepseek-chat" /></label>
-      <label>API Key（留空保持不变；本地 Ollama 无需填写）<input id="llmApiKey" type="password" placeholder="sk-..." /></label>
-      <div class="modal-actions">
-        <button id="btnCloseLlm" class="btn">取消</button>
-        <button id="btnSaveLlm" class="btn btn-primary">保存设置</button>
+
+      <div id="llmKeyStatus" class="muted"></div>
+      <div id="llmTestResult" class="test-result hidden"></div>
+
+      <div class="modal-actions" style="justify-content:space-between;">
+        <button id="btnTestLlm" class="btn" type="button">测试连通性</button>
+        <div style="display:flex;gap:8px;">
+          <button id="btnCloseLlm" class="btn" type="button">取消</button>
+          <button id="btnSaveLlm" class="btn btn-primary" type="button">保存并测试</button>
+        </div>
       </div>
     </div>
   </div>

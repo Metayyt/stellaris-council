@@ -160,17 +160,238 @@ def _extract_ethics(country: ClausewitzBlock) -> List[str]:
     return ethics
 
 
-def _extract_policies(country: ClausewitzBlock) -> Dict[str, str]:
+def _extract_policies_and_cooldowns(country: ClausewitzBlock) -> tuple[Dict[str, str], Dict[str, str]]:
     result: Dict[str, str] = {}
+    cooldowns: Dict[str, str] = {}
     ap = country.get_block("active_policies")
     if ap is None:
-        return result
+        return result, cooldowns
     for item in ap.anonymous_blocks():
         policy = item.scalar("policy")
         selected = item.scalar("selected")
         if policy and selected:
             result[policy] = selected
-    return result
+            dt = item.scalar("date")
+            if dt:
+                cooldowns[policy] = dt
+    return result, cooldowns
+
+
+def _extract_council_agenda(
+    country: ClausewitzBlock,
+    government: ClausewitzBlock,
+    council_positions_db: Optional[ClausewitzBlock],
+) -> Dict[str, Any]:
+    agenda = government.scalar("council_agenda") or ""
+    progress = _float(government.scalar("council_agenda_progress"))
+    next_election = country.scalar("next_election") or ""
+
+    cooldowns: Dict[str, str] = {}
+    cd_blk = government.get_block("council_agenda_cooldowns")
+    if cd_blk is not None:
+        # 4.6.2 writes repeated `council_agenda="..."` or nested pairs
+        pending_ag: Optional[str] = None
+        for k, v in cd_blk.entries:
+            if k == "council_agenda" and isinstance(v, str):
+                pending_ag = v
+                cooldowns[pending_ag] = ""
+            elif k in ("date", "days", "cooldown") and isinstance(v, str) and pending_ag:
+                cooldowns[pending_ag] = v
+                pending_ag = None
+            elif isinstance(v, ClausewitzBlock) and k:
+                cooldowns[k] = v.scalar("date") or v.scalar("days") or ""
+            elif k is None and isinstance(v, ClausewitzBlock):
+                ag = v.scalar("council_agenda") or v.scalar("agenda")
+                if ag:
+                    cooldowns[ag] = v.scalar("date") or v.scalar("days") or ""
+
+    positions: List[Dict[str, Any]] = []
+    pos_blk = government.get_block("council_positions")
+    if pos_blk is not None:
+        for _, pid in pos_blk.entries:
+            if not isinstance(pid, str):
+                continue
+            pobj = council_positions_db.get_block(pid) if council_positions_db else None
+            if pobj is not None:
+                positions.append(
+                    {
+                        "id": pid,
+                        "type": pobj.scalar("type") or "",
+                        "leader": pobj.scalar("leader") or "",
+                    }
+                )
+            else:
+                positions.append({"id": pid, "type": "", "leader": ""})
+
+    return {
+        "agenda": agenda,
+        "progress": progress,
+        "cooldowns": cooldowns,
+        "next_election": next_election,
+        "positions": positions,
+    }
+
+
+def _extract_situations_by_country(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    top = root.get_block("situations")
+    if top is None:
+        return out
+    sub = top.get_block("situations") or top
+    for sid, sblk in sub.entries:
+        if sid is None or not isinstance(sblk, ClausewitzBlock):
+            continue
+        cid = sblk.scalar("country")
+        if not cid:
+            continue
+        stype = sblk.scalar("type") or ""
+        label = localisation.resolve(stype, stype) if localisation else stype
+        vars_blk = sblk.get_block("variables")
+        elapsed = _int(vars_blk.scalar("elapsed_months")) if vars_blk else 0
+        out.setdefault(cid, []).append(
+            {
+                "id": sid,
+                "type": stype,
+                "label": label or stype,
+                "progress": round(_float(sblk.scalar("progress")), 1),
+                "last_month_progress": round(_float(sblk.scalar("last_month_progress")), 2),
+                "approach": sblk.scalar("approach") or "",
+                "stage": _int(sblk.scalar("stage")),
+                "elapsed_months": elapsed,
+            }
+        )
+    return out
+
+
+def _extract_focus_cards(
+    country: ClausewitzBlock,
+    focus_db: Optional[ClausewitzBlock],
+    localisation: Optional[Localisation],
+) -> List[Dict[str, Any]]:
+    fblk = country.get_block("focus")
+    if fblk is None:
+        return []
+    active = fblk.get_block("active")
+    if active is None:
+        return []
+    cards: List[Dict[str, Any]] = []
+    for _, cid in active.entries:
+        if not isinstance(cid, str):
+            continue
+        cobj = focus_db.get_block(cid) if focus_db else None
+        ctype = cobj.scalar("type") if cobj else cid
+        status = _int(cobj.scalar("status")) if cobj else 0
+        label = localisation.resolve(ctype or "", ctype or cid) if localisation else (ctype or cid)
+        cards.append(
+            {
+                "id": cid,
+                "type": ctype or "",
+                "label": label or ctype or cid,
+                "status": status,
+            }
+        )
+    return cards
+
+
+def _extract_incoming_actions(country: ClausewitzBlock) -> List[Dict[str, Any]]:
+    blk = country.get_block("incoming_actions")
+    if blk is None:
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in blk.anonymous_blocks():
+        for action_type, body in entry.entries:
+            if not action_type or not isinstance(body, ClausewitzBlock):
+                continue
+            items.append(
+                {
+                    "action_type": action_type,
+                    "type": body.scalar("type") or "",
+                    "actor": body.scalar("actor") or "",
+                    "recipient": body.scalar("recipient") or "",
+                    "id": body.scalar("id") or "",
+                    "timeout": body.scalar("timeout") or "",
+                    "waiting_for_vote": body.scalar("waiting_for_vote") == "yes",
+                }
+            )
+    return items
+
+
+def _extract_first_contacts(
+    country_id: str,
+    country: ClausewitzBlock,
+    fc_db: Optional[ClausewitzBlock],
+    localisation: Optional[Localisation],
+) -> List[Dict[str, Any]]:
+    """Extract ONLY viewer's legal first-contact progress (never leaks target country ID)."""
+    fc_blk = country.get_block("first_contact")
+    if fc_blk is None or fc_db is None:
+        return []
+    contacts_blk = fc_blk.get_block("contacts")
+    if contacts_blk is None:
+        return []
+    items: List[Dict[str, Any]] = []
+    for _, cid in contacts_blk.entries:
+        if not isinstance(cid, str):
+            continue
+        obj = fc_db.get_block(cid)
+        if obj is None:
+            continue
+        if obj.scalar("owner") != country_id:
+            continue
+        code_name = _resolve_name(obj.get_block("name"), localisation, f"未知接触 #{cid}")
+        items.append(
+            {
+                "id": cid,
+                "code_name": code_name,
+                "stage": obj.scalar("stage") or "",
+                "days_left": _int(obj.scalar("days_left")),
+                "clues": _int(obj.scalar("clues")),
+                "difficulty": _int(obj.scalar("difficulty")),
+                "location": obj.scalar("location") or "",
+                "date": obj.scalar("date") or "",
+            }
+        )
+    return items
+
+
+def _extract_build_queues_by_owner(
+    root: ClausewitzBlock,
+) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    con = root.get_block("construction")
+    if con is None:
+        return out
+    qm = con.get_block("queue_mgr")
+    queues = qm.get_block("queues") if qm is not None else None
+    if queues is None:
+        return out
+    for qid, qblk in queues.entries:
+        if qid is None or not isinstance(qblk, ClausewitzBlock):
+            continue
+        owner = qblk.scalar("owner")
+        if not owner:
+            continue
+        items_blk = qblk.get_block("items")
+        item_ids = [v for _, v in items_blk.entries if isinstance(v, str)] if items_blk else []
+        if not item_ids:
+            continue
+        loc_blk = qblk.get_block("location")
+        loc_type = loc_blk.scalar("type") if loc_blk else ""
+        loc_id = loc_blk.scalar("id") if loc_blk else ""
+        out.setdefault(owner, []).append(
+            {
+                "queue_id": qid,
+                "type": qblk.scalar("type") or "",
+                "location_type": loc_type or "",
+                "location_id": loc_id or "",
+                "item_count": len(item_ids),
+                "items": item_ids[:8],
+            }
+        )
+    return out
 
 
 def _extract_edicts(country: ClausewitzBlock) -> List[str]:
@@ -544,6 +765,20 @@ def _extract_wars(root: ClausewitzBlock, localisation: Optional[Localisation]) -
     for wid, wblk in war_root.entries:
         if wid is None or not isinstance(wblk, ClausewitzBlock):
             continue
+        attackers: List[str] = []
+        atk_blk = wblk.get_block("attackers")
+        if atk_blk is not None:
+            for item in atk_blk.anonymous_blocks():
+                cid = item.scalar("country")
+                if cid:
+                    attackers.append(cid)
+        defenders: List[str] = []
+        def_blk = wblk.get_block("defenders")
+        if def_blk is not None:
+            for item in def_blk.anonymous_blocks():
+                cid = item.scalar("country")
+                if cid:
+                    defenders.append(cid)
         wars.append(
             {
                 "id": wid,
@@ -551,6 +786,8 @@ def _extract_wars(root: ClausewitzBlock, localisation: Optional[Localisation]) -
                 "start_date": wblk.scalar("start_date") or "",
                 "attacker_war_exhaustion": _float(wblk.scalar("attacker_war_exhaustion")),
                 "defender_war_exhaustion": _float(wblk.scalar("defender_war_exhaustion")),
+                "attackers": attackers,
+                "defenders": defenders,
             }
         )
     return wars
@@ -581,11 +818,22 @@ def game_state_from_save(
     buildings_db = root.get_block("buildings") or ClausewitzBlock()
     districts_db = root.get_block("districts") or ClausewitzBlock()
     zones_db = root.get_block("zones") or ClausewitzBlock()
+    council_pos_top = root.get_block("council_positions")
+    council_positions_db = (
+        (council_pos_top.get_block("council_positions") or council_pos_top)
+        if council_pos_top is not None
+        else None
+    )
+    focus_db = root.get_block("focus_cards")
+    fc_top = root.get_block("first_contacts")
+    fc_db = (fc_top.get_block("contacts") or fc_top) if fc_top is not None else None
 
     systems = _extract_systems(root, localisation)
     trade_deals = _extract_trade_deals(root)
     all_fleets = _extract_fleets(root, localisation)
     wars = _extract_wars(root, localisation)
+    situations_by_country = _extract_situations_by_country(root, localisation)
+    queues_by_owner = _extract_build_queues_by_owner(root)
 
     # Index owned fleets by country from country.fleets_manager.owned_fleets or fleet.owner
     # and attach fleets to star systems.
@@ -728,6 +976,23 @@ def game_state_from_save(
         fc_contacts = fc_blk.get_block("contacts") if fc_blk is not None else None
         fc_count = len(fc_contacts.entries) if fc_contacts is not None else 0
 
+        active_policies, policy_cooldowns = _extract_policies_and_cooldowns(country)
+        council_agenda = _extract_council_agenda(country, government, council_positions_db)
+        country_situations = situations_by_country.get(country_id, [])
+        country_focus = _extract_focus_cards(country, focus_db, localisation)
+        incoming_actions = _extract_incoming_actions(country)
+        first_contacts = _extract_first_contacts(country_id, country, fc_db, localisation)
+        build_queues = queues_by_owner.get(country_id, [])
+
+        # Attach active planet build queues onto owned Planet objects
+        for bq in build_queues:
+            if bq.get("type") == "planet":
+                pid = str(bq.get("location_id") or "")
+                if pid in owned_planets:
+                    owned_planets[pid].build_queue_summary.append(
+                        f"建造队列：{bq['item_count']} 项进行中"
+                    )
+
         empires[country_id] = Empire(
             id=country_id,
             name=name,
@@ -752,7 +1017,7 @@ def game_state_from_save(
             monthly_balance=monthly_balance,
             civics=civics,
             origin=origin,
-            active_policies=_extract_policies(country),
+            active_policies=active_policies,
             policy_flags=_extract_str_list(country.get_block("policy_flags")),
             edicts=_extract_edicts(country),
             traditions=_extract_str_list(country.get_block("traditions")),
@@ -761,6 +1026,7 @@ def game_state_from_save(
             tech_alternatives=tech_alts,
             current_research=current_research,
             active_events=_extract_events(country),
+            situations=country_situations,
             fleets=empire_fleets,
             trade_deal_ids=trade_deal_ids,
             rivals=rivals,
@@ -774,6 +1040,12 @@ def game_state_from_save(
             visible_fleet_ids=visible_fleets,
             intel_by_country=intel_map,
             first_contact_count=fc_count,
+            council_agenda=council_agenda,
+            policy_cooldowns=policy_cooldowns,
+            focus_cards=country_focus,
+            incoming_actions=incoming_actions,
+            first_contacts=first_contacts,
+            build_queues=build_queues,
         )
 
     # Mark chokepoints on systems graph

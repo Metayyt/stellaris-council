@@ -1,4 +1,4 @@
-.PHONY: test demo bridge ui app
+.PHONY: test demo bridge ui app fastparse
 
 PYTHON ?= python3
 
@@ -10,6 +10,9 @@ demo:
 
 bridge:
 	bash native/macos_bridge/build_macos.sh
+
+fastparse:
+	bash native/fast_parser/build_fastparse.sh
 
 ui:
 	PYTHONPATH=src $(PYTHON) -m stellaris_council ui --open

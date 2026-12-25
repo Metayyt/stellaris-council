@@ -475,6 +475,52 @@ static ConsoleCallResult ExecConsoleOnMainThread(const std::string& command_line
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Linear CDatabase<T> lookup helpers (verified on Stellaris v4.6.2 arm64)
+// ---------------------------------------------------------------------------
+
+static void* FindInLinearDatabase(uintptr_t db_global_rva, const std::string& key) {
+    if (key.empty() || !g_bridge.exe_base) return nullptr;
+    auto** db_slot = reinterpret_cast<void**>(g_bridge.exe_base + db_global_rva);
+    if (!db_slot || !*db_slot) return nullptr;
+    uintptr_t db = reinterpret_cast<uintptr_t>(*db_slot);
+    int32_t count = *reinterpret_cast<int32_t*>(db + 0x4c);
+    void** items = *reinterpret_cast<void***>(db + 0x40);
+    if (!items || count <= 0 || count > 100000) return nullptr;
+    for (int32_t i = 0; i < count; ++i) {
+        void* obj = items[i];
+        if (!obj) continue;
+        // Key PdxString (std::string at +0x10 inside PdxString) sits at obj + 0x10
+        std::string cur = ReadLibcppString(reinterpret_cast<const uint8_t*>(obj) + 0x10);
+        if (cur == key) {
+            return obj;
+        }
+    }
+    return nullptr;
+}
+
+static void* FindPolicyOption(void* policy_ptr, int64_t option_index, const std::string& option_key) {
+    if (!policy_ptr) return nullptr;
+    uintptr_t p = reinterpret_cast<uintptr_t>(policy_ptr);
+    int32_t opt_count = *reinterpret_cast<int32_t*>(p + 0x2c4);
+    void** opts = *reinterpret_cast<void***>(p + 0x2b8);
+    if (!opts || opt_count <= 0 || opt_count > 1024) return nullptr;
+    if (!option_key.empty()) {
+        for (int32_t j = 0; j < opt_count; ++j) {
+            void* opt = opts[j];
+            if (!opt) continue;
+            std::string cur = ReadLibcppString(reinterpret_cast<const uint8_t*>(opt) + 0x10);
+            if (cur == option_key) {
+                return opt;
+            }
+        }
+    }
+    if (option_index >= 0 && option_index < opt_count) {
+        return opts[option_index];
+    }
+    return nullptr;
+}
+
 static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, const std::string& params_json) {
     LiveStatus ls = ReadLiveStatus();
     if (!ls.in_game) {
@@ -540,6 +586,57 @@ static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, co
             }
             search_pos = end_q + 1;
         }
+    }
+
+    // Resolve verified CDatabase pointers for policy/tech/colony_type/tradition/ascension_perk.
+    auto reject_and_free = [&](const std::string& reason) {
+        auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
+        fn_dtor(cmd);
+        return "{\"accepted\":false,\"reason\":\"" + JsonEscape(reason) + "\"}";
+    };
+
+    struct DbFieldSpec {
+        const char* json_key;
+        uintptr_t db_rva;
+        uintptr_t offset;
+    };
+    const DbFieldSpec db_fields[] = {
+        { "tech_0x20", sc::sdk::glob::kTechnologyDBPtr, 0x20 },
+        { "colony_type_0x28", sc::sdk::glob::kColonyTypeDBPtr, 0x28 },
+        { "tradition_0x20", sc::sdk::glob::kTraditionDBPtr, 0x20 },
+        { "asc_perk_0x20", sc::sdk::glob::kAscPerkDBPtr, 0x20 },
+    };
+    for (const auto& df : db_fields) {
+        std::string key = JsonGetString(fields_obj, df.json_key, "");
+        if (!key.empty()) {
+            if (df.offset + sizeof(void*) > spec->alloc_size) {
+                return reject_and_free(std::string("offset out of range for ") + df.json_key);
+            }
+            void* ptr = FindInLinearDatabase(df.db_rva, key);
+            if (!ptr) {
+                return reject_and_free(std::string("database lookup failed for ") + df.json_key + "=" + key);
+            }
+            *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + df.offset) = ptr;
+        }
+    }
+
+    std::string policy_key = JsonGetString(fields_obj, "policy_0x20", "");
+    if (!policy_key.empty()) {
+        if (0x30 > spec->alloc_size) {
+            return reject_and_free("offset out of range for policy_0x20");
+        }
+        void* pol_ptr = FindInLinearDatabase(sc::sdk::glob::kPolicyDBPtr, policy_key);
+        if (!pol_ptr) {
+            return reject_and_free("database lookup failed for policy_0x20=" + policy_key);
+        }
+        std::string opt_key = JsonGetString(fields_obj, "policy_option_0x28", "");
+        int64_t opt_idx = JsonGetInt(fields_obj, "option_index", -1);
+        void* opt_ptr = FindPolicyOption(pol_ptr, opt_idx, opt_key);
+        if (!opt_ptr) {
+            return reject_and_free("database lookup failed for policy_option_0x28=" + opt_key);
+        }
+        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x20) = pol_ptr;
+        *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(cmd) + 0x28) = opt_ptr;
     }
 
     bool force = JsonGetBool(params_json, "force", false);
@@ -706,16 +803,39 @@ static std::string HandleRpcRequest(const std::string& line) {
 
     if (method == "set_paused") {
         bool target_paused = JsonGetBool(params, "paused", true);
-        ConsoleCallResult res;
+        bool changed = false;
+        std::string method_used = "noop";
+        bool ok_exec = true;
+        std::string out_msg;
         bool ran = RunOnMainThreadSync([&]() {
-            res = ExecConsoleOnMainThread(target_paused ? "game_paused true" : "game_paused false");
+            LiveStatus cur = ReadLiveStatus();
+            if (cur.paused == target_paused) {
+                method_used = "already_target";
+                return;
+            }
+            if (cur.in_game && cur.num_players <= 1) {
+                std::string r = PostNativeCommandOnMainThread("CPauseGame", "{\"force\":false}");
+                if (r.find("\"accepted\":true") != std::string::npos) {
+                    changed = true;
+                    method_used = "CPauseGame";
+                    return;
+                }
+                out_msg = r;
+            }
+            ConsoleCallResult res = ExecConsoleOnMainThread(target_paused ? "game_paused true" : "game_paused false");
+            ok_exec = res.ok;
+            changed = res.ok;
+            method_used = "console_fallback";
+            out_msg = res.output;
         });
         if (!ran) return err("timed out waiting for main thread");
         LiveStatus st = ReadLiveStatus();
         std::ostringstream oss;
-        oss << "{\"accepted\":" << (res.ok ? "true" : "false")
+        oss << "{\"accepted\":" << (ok_exec ? "true" : "false")
             << ",\"paused\":" << (st.paused ? "true" : "false")
-            << ",\"output\":\"" << JsonEscape(res.output) << "\"}";
+            << ",\"changed\":" << (changed ? "true" : "false")
+            << ",\"method\":\"" << JsonEscape(method_used) << "\""
+            << ",\"output\":\"" << JsonEscape(out_msg) << "\"}";
         return ok(oss.str());
     }
 
