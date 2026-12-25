@@ -561,10 +561,18 @@
     <aside class="right-pane">
       <div class="doctrine-box">
         <div class="row-between">
-          <h3 data-i18n="doctrine_title">执政方针</h3>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <h3 data-i18n="doctrine_title">执政方针</h3>
+            <span id="sessionModeBadge" class="badge badge-info" data-i18n="session_review">复盘讨论</span>
+          </div>
           <div style="display:flex;gap:4px;align-items:center;">
             <button class="mic-btn mic-btn-sm" id="btnMicDoctrine" title="Voice">🎤</button>
             <button class="btn btn-xs" id="btnClearChat" type="button" data-i18n="clear_chat" title="Clear chat history">清空</button>
+            <select id="chatModeSelect" title="Session Mode">
+              <option value="auto" data-i18n="chat_mode_auto">自动模式</option>
+              <option value="discuss" data-i18n="chat_mode_discuss">仅复盘讨论</option>
+              <option value="command" data-i18n="chat_mode_command">实时指挥</option>
+            </select>
             <select id="executionMode">
               <option value="advise" data-i18n="mode_advise">仅建议（手动确认）</option>
               <option value="semi_auto" data-i18n="mode_semi">半自动护栏（推荐）</option>
@@ -593,8 +601,20 @@
           <button class="chip" data-q="查看当前凝聚力传统树、飞升槽位、可选飞升和遗珍" data-i18n="chip_unity">传统与飞升</button>
           <button class="chip" data-q="先暂停游戏，再按执政方针规划当前殖民地和科研" data-i18n="chip_pause_plan">暂停并规划</button>
         </div>
+        <div id="chatInputResizer" class="chat-input-resizer" role="separator" aria-orientation="horizontal" title="Drag to resize input / Double-click to reset"></div>
+        <div id="voiceHistoryPopover" class="voice-history-popover hidden">
+          <div class="row-between" style="margin-bottom:4px;">
+            <strong style="font-size:11.5px;" data-i18n="voice_history_title">最近语音记录（点击追加）</strong>
+            <div style="display:flex;gap:4px;">
+              <button id="btnClearVoiceHistory" class="btn btn-xs" type="button" data-i18n="clear_chat">清空</button>
+              <button id="btnCloseVoiceHistory" class="btn btn-xs" type="button">×</button>
+            </div>
+          </div>
+          <div id="voiceHistoryList" class="voice-history-list"></div>
+        </div>
         <div class="chat-input-row">
           <button class="mic-btn" id="btnMicChat" title="Voice">🎤</button>
+          <button class="btn btn-xs" id="btnVoiceHistory" type="button" title="Voice History">↺</button>
           <button class="btn btn-xs" id="btnVoiceLang" title="Voice language">中文</button>
           <textarea id="chatInput" rows="2" data-i18n-placeholder="chat_placeholder" placeholder="向帝国战略议会下达指令，或询问局势…"></textarea>
           <button id="btnSendChat" class="btn btn-primary" data-i18n="send">发送</button>

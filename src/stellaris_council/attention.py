@@ -293,18 +293,36 @@ def build_attention_snapshot(
                     {"empire_id": eid},
                 )
             )
-        elif ag and float(ag.get("progress") or 0.0) >= 100.0:
-            alerts.append(
-                _make_alert(
-                    "agenda_ready",
-                    "high",
-                    "idle_agenda",
-                    "内阁议程已就绪可完成",
-                    f"议程 {ag.get('agenda')} 进度已达 100%。",
-                    "get_schedule_and_agenda",
-                    {"empire_id": eid},
+        elif ag and ag.get("agenda"):
+            ag_raw = float(ag.get("progress") or 0.0)
+            ag_cost_str = ""
+            if knowledge is not None and hasattr(knowledge, "agendas"):
+                try:
+                    ag_cost_str = str((knowledge.agendas().get(str(ag.get("agenda"))) or {}).get("agenda_cost") or "")
+                except Exception:
+                    ag_cost_str = ""
+            try:
+                from .projection import compute_agenda_progress_metrics
+
+                ag_pct, _raw_pts, _est = compute_agenda_progress_metrics(
+                    ag_raw,
+                    ag_cost_str,
+                    float((emp.metrics or {}).get("empire_size") or 100.0),
                 )
-            )
+            except Exception:
+                ag_pct = ag_raw if ag_raw <= 100.0 else min(100.0, (ag_raw / 7000.0) * 100.0)
+            if ag_pct >= 100.0:
+                alerts.append(
+                    _make_alert(
+                        "agenda_ready",
+                        "high",
+                        "idle_agenda",
+                        "内阁议程已就绪可完成",
+                        f"议程 {ag.get('agenda')} 进度已达 100%。",
+                        "get_schedule_and_agenda",
+                        {"empire_id": eid},
+                    )
+                )
 
         # 4. Ascension perk / tradition readiness hints
         max_perk_slots = len(emp.traditions) // 6 if emp.traditions else 0

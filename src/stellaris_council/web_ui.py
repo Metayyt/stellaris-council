@@ -256,6 +256,8 @@ class ConsoleApp:
             "trade_deal_count": len(state.trade_deals),
             "llm": load_llm_config().public_dict(),
             "ui_lang": self.strategist.ui_language,
+            "chat_mode": getattr(self.strategist, "chat_mode", "auto"),
+            "session_mode": self.strategist.effective_session_mode(self.bridge.bridge_info()),
             "enabled_playbooks_count": len(self.strategist.playbooks_enabled),
             "pending_evolutions_count": sum(
                 1 for p in self.strategist.evolution.proposals.values() if p.status == "pending_approval"
@@ -713,6 +715,26 @@ def create_server(
                 elif path == "/api/safety":
                     eid = (qs.get("empire_id") or [None])[0]
                     self._send_json(app.api_safety(eid))
+                elif path == "/api/briefing":
+                    from .briefing import build_strategic_briefing
+
+                    eid = (qs.get("empire_id") or [None])[0]
+                    raw_s = app._raw_state()
+                    masked_s = apply_fog_of_war(raw_s, raw_s.player_id) if app.strict_fog else raw_s
+                    bi = app.bridge.bridge_info()
+                    self._send_json(
+                        build_strategic_briefing(
+                            raw_s,
+                            masked_s,
+                            eid,
+                            knowledge=app.knowledge,
+                            guard=app.guard,
+                            bridge_info=bi,
+                            journal=app.strategist.journal,
+                            lang=app.strategist.ui_language,
+                            session_mode=app.strategist.effective_session_mode(bi),
+                        )
+                    )
                 elif path == "/api/attention":
                     eid = (qs.get("empire_id") or [None])[0]
                     self._send_json(app.api_attention(eid))
@@ -870,6 +892,15 @@ def create_server(
                 elif path == "/api/evolve/rollback":
                     pid = str(body.get("id") or "")
                     self._send_json(app.strategist.evolution.rollback(pid))
+
+                elif path == "/api/chat/mode":
+                    cm = str(body.get("chat_mode") or "auto").strip()
+                    if cm not in ("auto", "discuss", "command"):
+                        cm = "auto"
+                    app.strategist.chat_mode = cm
+                    app.strategist.persist_prefs()
+                    eff = app.strategist.effective_session_mode(app.bridge.bridge_info())
+                    self._send_json({"ok": True, "chat_mode": cm, "session_mode": eff})
 
                 elif path == "/api/chat/clear":
                     app.strategist.clear_chat_history()

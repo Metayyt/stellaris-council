@@ -293,6 +293,42 @@ def analyze_ai_empires(
     return profiles
 
 
+def cardinal_direction(
+    sys: StarSystem,
+    origin_sys: Optional[StarSystem],
+) -> Tuple[str, str]:
+    """Return ``(dir_en, dir_zh)`` matching Stellaris's true 2D screen orientation.
+
+    Save coordinates: ``+X = West (left)``, ``+Y = South (down)``.
+    Screen delta: ``screen_dx = -(sys.x - origin.x)``, ``screen_dy = sys.y - origin.y``.
+    """
+    if origin_sys is None or sys.id == origin_sys.id:
+        return ("center", "核心")
+    import math
+
+    screen_dx = -(sys.x - origin_sys.x)
+    screen_dy = sys.y - origin_sys.y
+    dist = math.hypot(screen_dx, screen_dy)
+    if dist < 8.0:
+        return ("center", "核心")
+    angle = math.degrees(math.atan2(screen_dy, screen_dx))  # 0=E, +90=S, -90=N, +-180=W
+    if -22.5 <= angle < 22.5:
+        return ("east", "东")
+    if 22.5 <= angle < 67.5:
+        return ("southeast", "东南")
+    if 67.5 <= angle < 112.5:
+        return ("south", "南")
+    if 112.5 <= angle < 157.5:
+        return ("southwest", "西南")
+    if -67.5 <= angle < -22.5:
+        return ("northeast", "东北")
+    if -112.5 <= angle < -67.5:
+        return ("north", "北")
+    if -157.5 <= angle < -112.5:
+        return ("northwest", "西北")
+    return ("west", "西")
+
+
 def _relative_label(other: float, ours: float) -> str:
     ratio = other / max(1.0, ours)
     if ratio >= 2.0:

@@ -1306,6 +1306,69 @@ def game_state_from_save(
                 fleet_owner_by_id[fid] = cid
 
     systems = _extract_systems(root, localisation)
+
+    # Extract megastructures & habitable planets (colonized + uncolonized) per system
+    habitable_classes = {
+        "pc_continental", "pc_ocean", "pc_tropical",
+        "pc_desert", "pc_arid", "pc_savannah",
+        "pc_tundra", "pc_arctic", "pc_alpine",
+        "pc_gaia", "pc_relic", "pc_ringworld_habitable",
+        "pc_habitat", "pc_city", "pc_nuked",
+        "pc_hive", "pc_machine", "pc_ocean_paradise",
+    }
+    mega_blk = root.get_block("megastructures")
+    if mega_blk is not None:
+        for mid, mobj in mega_blk.entries:
+            if mid is None or not isinstance(mobj, ClausewitzBlock):
+                continue
+            mtype = mobj.scalar("type") or ""
+            if not mtype:
+                continue
+            coord = mobj.get_block("coordinate")
+            origin_sid = coord.scalar("origin") if coord is not None else None
+            if origin_sid and origin_sid in systems:
+                mowner = mobj.scalar("owner") or ""
+                if mowner == "4294967295":
+                    mowner = ""
+                label = localisation.resolve(mtype, mtype) if localisation else mtype
+                systems[origin_sid].megastructures.append(
+                    {
+                        "id": mid,
+                        "type": mtype,
+                        "label": label or mtype,
+                        "owner_id": mowner,
+                        "planet_id": (mobj.scalar("planet") or "") if mobj.scalar("planet") != "4294967295" else "",
+                    }
+                )
+    for sys_obj in systems.values():
+        for pid in sys_obj.planet_ids:
+            pobj = planet_map.get_block(pid)
+            if pobj is None:
+                continue
+            pclass = pobj.scalar("planet_class") or ""
+            if pclass not in habitable_classes:
+                continue
+            col_id = pobj.scalar("colony") or ""
+            if col_id == "4294967295":
+                col_id = ""
+            powner = pobj.scalar("owner") or pobj.scalar("controller") or ""
+            if powner == "4294967295":
+                powner = ""
+            is_colonized = bool(col_id and col_id in colony_map)
+            pname = _resolve_name(pobj.get_block("name"), localisation, f"planet_{pid}")
+            plabel = localisation.resolve(pclass, pclass) if localisation else pclass
+            sys_obj.habitable_planets.append(
+                {
+                    "id": pid,
+                    "name": pname,
+                    "planet_class": pclass,
+                    "planet_class_label": plabel or pclass,
+                    "size": _int(pobj.scalar("planet_size")),
+                    "colonized": is_colonized,
+                    "owner_id": powner if is_colonized else "",
+                }
+            )
+
     trade_deals = _extract_trade_deals(root)
     all_fleets = _extract_fleets(root, localisation)
     for fid, fobj in all_fleets.items():

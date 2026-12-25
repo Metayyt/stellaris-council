@@ -26,13 +26,19 @@
 @property (assign) int port;
 @property (strong) NSString* repoRoot;
 
-// Native macOS speech recognition
+// Native macOS speech recognition (continuous multi-segment accumulation)
 @property (strong) AVAudioEngine* audioEngine;
 @property (strong) SFSpeechRecognizer* speechRecognizer;
 @property (strong) SFSpeechAudioBufferRecognitionRequest* recognitionRequest;
 @property (strong) SFSpeechRecognitionTask* recognitionTask;
 @property (copy) NSString* activeVoiceTargetId;
+@property (copy) NSString* activeVoiceLocale;
 @property (weak) WKWebView* activeVoiceWebView;
+@property (strong) NSMutableString* committedVoiceText;
+@property (copy) NSString* currentVoiceSegment;
+@property (strong) NSTimer* voiceRotateTimer;
+@property (assign) NSUInteger voiceSessionGen;
+@property (assign) BOOL userWantsVoiceRecording;
 @property (assign) BOOL isRecording;
 @end
 
@@ -96,26 +102,193 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     });
 }
 
+static BOOL IsAsciiWordChar(unichar ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+}
+
+static void AppendSegmentCleanly(NSMutableString* target, NSString* segment) {
+    NSString* trimmed = [segment stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) return;
+    if (target.length > 0) {
+        unichar last = [target characterAtIndex:target.length - 1];
+        unichar first = [trimmed characterAtIndex:0];
+        if (IsAsciiWordChar(last) && IsAsciiWordChar(first)) {
+            [target appendString:@" "];
+        }
+    }
+    [target appendString:trimmed];
+}
+
+- (NSString*)combinedVoiceText {
+    NSMutableString* out = [NSMutableString stringWithString:(self.committedVoiceText ?: @"")];
+    if (self.currentVoiceSegment.length > 0) {
+        AppendSegmentCleanly(out, self.currentVoiceSegment);
+    }
+    return [out copy];
+}
+
+- (void)commitCurrentVoiceSegment {
+    if (!self.committedVoiceText) {
+        self.committedVoiceText = [[NSMutableString alloc] init];
+    }
+    if (self.currentVoiceSegment.length > 0) {
+        AppendSegmentCleanly(self.committedVoiceText, self.currentVoiceSegment);
+        self.currentVoiceSegment = @"";
+    }
+}
+
+- (void)invalidateVoiceTimer {
+    if (self.voiceRotateTimer) {
+        [self.voiceRotateTimer invalidate];
+        self.voiceRotateTimer = nil;
+    }
+}
+
+- (void)teardownRecognitionTaskOnly {
+    [self invalidateVoiceTimer];
+    if (self.recognitionRequest) {
+        [self.recognitionRequest endAudio];
+        self.recognitionRequest = nil;
+    }
+    if (self.recognitionTask) {
+        [self.recognitionTask cancel];
+        self.recognitionTask = nil;
+    }
+}
+
+- (void)scheduleVoiceTaskRestartForGeneration:(NSUInteger)gen delay:(NSTimeInterval)delay {
+    __weak AppDelegate* weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AppDelegate* strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.userWantsVoiceRecording || strongSelf.voiceSessionGen != gen) {
+            return;
+        }
+        [strongSelf startRecognitionTaskForGeneration:gen];
+    });
+}
+
+- (void)startRecognitionTaskForGeneration:(NSUInteger)gen {
+    if (!self.userWantsVoiceRecording || self.voiceSessionGen != gen || !self.speechRecognizer) {
+        return;
+    }
+    [self teardownRecognitionTaskOnly];
+
+    self.recognitionRequest = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
+    self.recognitionRequest.shouldReportPartialResults = YES;
+    if (@available(macOS 13.0, *)) {
+        if (self.speechRecognizer.supportsOnDeviceRecognition) {
+            self.recognitionRequest.requiresOnDeviceRecognition = YES;
+        }
+    }
+
+    // Proactively rotate before Apple's ~60s hard task limit while keeping audioEngine live.
+    __weak AppDelegate* weakSelf = self;
+    self.voiceRotateTimer = [NSTimer scheduledTimerWithTimeInterval:50.0 repeats:NO block:^(NSTimer* _Nonnull timer) {
+        (void)timer;
+        AppDelegate* strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.userWantsVoiceRecording || strongSelf.voiceSessionGen != gen) {
+            return;
+        }
+        [strongSelf commitCurrentVoiceSegment];
+        [strongSelf emitVoiceEvent:@{
+            @"type": @"partial",
+            @"targetId": strongSelf.activeVoiceTargetId ?: @"",
+            @"text": [strongSelf combinedVoiceText],
+        } toWebView:strongSelf.activeVoiceWebView];
+        [strongSelf teardownRecognitionTaskOnly];
+        [strongSelf scheduleVoiceTaskRestartForGeneration:gen delay:0.06];
+    }];
+
+    self.recognitionTask = [self.speechRecognizer
+        recognitionTaskWithRequest:self.recognitionRequest
+                     resultHandler:^(SFSpeechRecognitionResult* result, NSError* error) {
+        AppDelegate* strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.voiceSessionGen != gen || !strongSelf.userWantsVoiceRecording) {
+            return;
+        }
+        NSString* tid = strongSelf.activeVoiceTargetId ?: @"";
+        WKWebView* dest = strongSelf.activeVoiceWebView ?: strongSelf.webView;
+
+        if (result) {
+            NSString* seg = result.bestTranscription.formattedString ?: @"";
+            NSString* prevSeg = strongSelf.currentVoiceSegment ?: @"";
+            // Guard against macOS on-device silent segment reset mid-task.
+            if (prevSeg.length >= 4 && seg.length > 0 && seg.length + 3 < prevSeg.length
+                && ![prevSeg hasPrefix:seg] && ![seg hasPrefix:prevSeg]) {
+                [strongSelf commitCurrentVoiceSegment];
+            }
+            strongSelf.currentVoiceSegment = seg;
+
+            [strongSelf emitVoiceEvent:@{
+                @"type": @"partial",
+                @"targetId": tid,
+                @"text": [strongSelf combinedVoiceText],
+            } toWebView:dest];
+
+            if (result.isFinal) {
+                [strongSelf commitCurrentVoiceSegment];
+                [strongSelf emitVoiceEvent:@{
+                    @"type": @"partial",
+                    @"targetId": tid,
+                    @"text": [strongSelf combinedVoiceText],
+                } toWebView:dest];
+                [strongSelf teardownRecognitionTaskOnly];
+                [strongSelf scheduleVoiceTaskRestartForGeneration:gen delay:0.06];
+                return;
+            }
+        }
+
+        if (error && strongSelf.userWantsVoiceRecording && strongSelf.voiceSessionGen == gen) {
+            NSInteger code = error.code;
+            BOOL isTransient = (code == 1110 || code == 203 || code == 216 || code == 1101 || code == 301);
+            if (isTransient) {
+                [strongSelf commitCurrentVoiceSegment];
+                [strongSelf emitVoiceEvent:@{
+                    @"type": @"partial",
+                    @"targetId": tid,
+                    @"text": [strongSelf combinedVoiceText],
+                } toWebView:dest];
+                [strongSelf teardownRecognitionTaskOnly];
+                [strongSelf scheduleVoiceTaskRestartForGeneration:gen delay:0.12];
+                return;
+            }
+            [strongSelf emitVoiceEvent:@{
+                @"type": @"error",
+                @"targetId": tid,
+                @"error": error.localizedDescription ?: @"speech error",
+            } toWebView:dest];
+            [strongSelf stopNativeVoice];
+        }
+    }];
+}
+
 - (void)stopNativeVoice {
+    NSString* tid = self.activeVoiceTargetId ?: @"";
+    WKWebView* dest = self.activeVoiceWebView;
+    BOOL wasRecording = self.isRecording || self.userWantsVoiceRecording;
+
+    self.userWantsVoiceRecording = NO;
+    self.voiceSessionGen += 1;
+    [self commitCurrentVoiceSegment];
+    NSString* finalText = [self.committedVoiceText copy] ?: @"";
+
+    [self teardownRecognitionTaskOnly];
     if (self.audioEngine && self.audioEngine.isRunning) {
         [self.audioEngine stop];
         [self.audioEngine.inputNode removeTapOnBus:0];
     }
-    if (self.recognitionRequest) {
-        [self.recognitionRequest endAudio];
-    }
-    if (self.recognitionTask) {
-        [self.recognitionTask cancel];
-    }
-    NSString* tid = self.activeVoiceTargetId ?: @"";
-    WKWebView* dest = self.activeVoiceWebView;
-    BOOL wasRecording = self.isRecording;
-    self.recognitionRequest = nil;
-    self.recognitionTask = nil;
+
     self.isRecording = NO;
     self.activeVoiceTargetId = nil;
+    self.activeVoiceLocale = nil;
     self.activeVoiceWebView = nil;
+    self.currentVoiceSegment = @"";
+    self.committedVoiceText = nil;
+
     if (wasRecording) {
+        if (finalText.length > 0) {
+            [self emitVoiceEvent:@{ @"type": @"final", @"targetId": tid, @"text": finalText } toWebView:dest];
+        }
         [self emitVoiceEvent:@{ @"type": @"end", @"targetId": tid } toWebView:dest];
     }
 }
@@ -126,27 +299,20 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     [self stopNativeVoice];
 
     WKWebView* targetWebView = sourceWebView ?: self.webView;
-    NSLocale* locale = [NSLocale localeWithLocaleIdentifier:(localeId.length > 0 ? localeId : @"zh-CN")];
+    NSString* resolvedLocale = localeId.length > 0 ? localeId : @"zh-CN";
+    NSLocale* locale = [NSLocale localeWithLocaleIdentifier:resolvedLocale];
     self.speechRecognizer = [[SFSpeechRecognizer alloc] initWithLocale:locale];
     if (!self.speechRecognizer || !self.speechRecognizer.available) {
         [self emitVoiceEvent:@{
             @"type": @"error",
             @"targetId": targetId ?: @"",
-            @"error": [NSString stringWithFormat:@"语音识别服务暂不可用（locale=%@）", localeId ?: @"zh-CN"],
+            @"error": [NSString stringWithFormat:@"语音识别服务暂不可用（locale=%@）", resolvedLocale],
         } toWebView:targetWebView];
         return;
     }
 
     if (!self.audioEngine) {
         self.audioEngine = [[AVAudioEngine alloc] init];
-    }
-
-    self.recognitionRequest = [[SFSpeechAudioBufferRecognitionRequest alloc] init];
-    self.recognitionRequest.shouldReportPartialResults = YES;
-    if (@available(macOS 13.0, *)) {
-        if (self.speechRecognizer.supportsOnDeviceRecognition) {
-            self.recognitionRequest.requiresOnDeviceRecognition = YES;
-        }
     }
 
     AVAudioInputNode* inputNode = self.audioEngine.inputNode;
@@ -161,48 +327,28 @@ static BOOL IsUpdatedCouncilRunning(int port) {
     }
 
     self.activeVoiceTargetId = targetId ?: @"";
+    self.activeVoiceLocale = resolvedLocale;
     self.activeVoiceWebView = targetWebView;
+    self.committedVoiceText = [[NSMutableString alloc] init];
+    self.currentVoiceSegment = @"";
+    self.userWantsVoiceRecording = YES;
     self.isRecording = YES;
+    self.voiceSessionGen += 1;
+    NSUInteger gen = self.voiceSessionGen;
+
     [self emitVoiceEvent:@{ @"type": @"start", @"targetId": self.activeVoiceTargetId } toWebView:targetWebView];
 
-    __weak AppDelegate* weakSelf = self;
-    __weak WKWebView* weakTargetWebView = targetWebView;
-    self.recognitionTask = [self.speechRecognizer
-        recognitionTaskWithRequest:self.recognitionRequest
-                     resultHandler:^(SFSpeechRecognitionResult* result, NSError* error) {
-        AppDelegate* strongSelf = weakSelf;
-        if (!strongSelf) return;
-        NSString* tid = strongSelf.activeVoiceTargetId ?: @"";
-        WKWebView* dest = strongSelf.activeVoiceWebView ?: weakTargetWebView;
-        if (result) {
-            NSString* text = result.bestTranscription.formattedString ?: @"";
-            [strongSelf emitVoiceEvent:@{
-                @"type": result.isFinal ? @"final" : @"partial",
-                @"targetId": tid,
-                @"text": text,
-            } toWebView:dest];
-            if (result.isFinal) {
-                [strongSelf stopNativeVoice];
-                return;
-            }
-        }
-        if (error && strongSelf.isRecording) {
-            [strongSelf emitVoiceEvent:@{
-                @"type": @"error",
-                @"targetId": tid,
-                @"error": error.localizedDescription ?: @"speech error",
-            } toWebView:dest];
-            [strongSelf stopNativeVoice];
-        }
-    }];
-
     [inputNode removeTapOnBus:0];
+    __weak AppDelegate* weakSelf = self;
     [inputNode installTapOnBus:0
                     bufferSize:1024
                         format:format
                          block:^(AVAudioPCMBuffer* buffer, AVAudioTime* when) {
         (void)when;
-        [weakSelf.recognitionRequest appendAudioPCMBuffer:buffer];
+        SFSpeechAudioBufferRecognitionRequest* req = weakSelf.recognitionRequest;
+        if (req) {
+            [req appendAudioPCMBuffer:buffer];
+        }
     }];
 
     [self.audioEngine prepare];
@@ -214,7 +360,10 @@ static BOOL IsUpdatedCouncilRunning(int port) {
             @"error": startErr.localizedDescription ?: @"无法启动麦克风采集",
         } toWebView:targetWebView];
         [self stopNativeVoice];
+        return;
     }
+
+    [self startRecognitionTaskForGeneration:gen];
 }
 
 - (void)startNativeVoiceWithLocale:(NSString*)localeId

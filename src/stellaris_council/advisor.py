@@ -22,6 +22,7 @@ from .attention import (
     format_attention_note,
     run_until as run_until_loop,
 )
+from .briefing import build_strategic_briefing
 from .economy_guard import EconomyAndTradeGuard
 from .fog_of_war import apply_fog_of_war
 from .galaxy import analyze_ai_empires, galaxy_summary
@@ -159,13 +160,19 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "search_known_systems",
-        "description": "在当前已知星图中按名称、恒星类型、归属或是否咽喉要道搜索星系。",
+        "description": "在当前已知星图中按名称、恒星类型、归属、方位(北/南/东/西)、巨构/环世界、可殖民星球、距指定星系跳跃数或咽喉要道精确检索星系。简报已预注入大部分关键信息，仅在需要更细筛选时调用。",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "owner_id": {"type": "string"},
                 "chokepoints_only": {"type": "boolean"},
+                "direction": {"type": "string", "description": "north/south/east/west/northeast/northwest/southeast/southwest 或 北/南/东/西"},
+                "has_megastructure": {"type": "boolean", "description": "仅筛选含巨构或环世界区段的星系"},
+                "habitable_only": {"type": "boolean", "description": "仅筛选含宜居星球的星系"},
+                "uncolonized_only": {"type": "boolean", "description": "仅筛选含未殖民宜居星球的星系"},
+                "near_system_id": {"type": "string", "description": "筛选距该星系 ID 不超过 max_jumps 跳的星系"},
+                "max_jumps": {"type": "integer", "description": "配合 near_system_id 使用，默认 3"},
                 "limit": {"type": "integer"},
             },
         },
@@ -425,10 +432,28 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
                 "rationale": {"type": "string"},
                 "summary": {"type": "string"},
             },
-            "required": ["kind", "rationale"],
+    "required": ["kind", "rationale"],
         },
     },
 ]
+
+# Dual-mode tool subsets (grounded in Voyager/FLE & stelllaris-companion patterns):
+# - REVIEW_TOOLS: focused read/research tools for offline save review & strategy discussion.
+# - LIVE_COMMAND_TOOLS: full execution + live attention/clock tools when game is running.
+_REVIEW_TOOL_NAMES = frozenset(
+    {
+        "search_known_systems",
+        "get_system_detail",
+        "get_policies_and_edicts",
+        "lookup_event_script",
+        "search_stellaris_wiki",
+        "inspect_console_code",
+        "search_console_code",
+        "propose_self_evolution",
+    }
+)
+REVIEW_TOOLS: List[Dict[str, Any]] = [t for t in STRATEGIST_TOOLS if t["name"] in _REVIEW_TOOL_NAMES]
+LIVE_COMMAND_TOOLS: List[Dict[str, Any]] = list(STRATEGIST_TOOLS)
 
 
 class EmpireStrategist:
@@ -460,9 +485,18 @@ class EmpireStrategist:
             prefs.get("enabled_playbooks") if isinstance(prefs.get("enabled_playbooks"), list) else DEFAULT_ENABLED_PLAYBOOKS
         )
         self.ui_language: str = str(prefs.get("ui_language") or "zh-CN")
+        self.chat_mode: str = str(prefs.get("chat_mode") or "auto")  # "auto" | "discuss" | "command"
         self.evolution = SelfEvolutionManager()
         self.pending_actions: Dict[str, PendingAction] = {}
-        self.chat_history: List[Dict[str, str]] = []
+        self.chat_history: List[Dict[str, Any]] = []
+
+    def effective_session_mode(self, bridge_info: Optional[Dict[str, Any]] = None) -> str:
+        if self.chat_mode == "discuss":
+            return "review"
+        if self.chat_mode == "command":
+            return "live_command"
+        bi = bridge_info if bridge_info is not None else (self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {})
+        return "live_command" if (bi.get("connected") and bi.get("mode") == "active") else "review"
 
     def clear_chat_history(self) -> None:
         self.chat_history.clear()
@@ -474,6 +508,7 @@ class EmpireStrategist:
                 "enabled_playbooks": list(self.playbooks_enabled),
                 "doctrine_text": self.doctrine.doctrine_text,
                 "execution_mode": self.doctrine.execution_mode,
+                "chat_mode": self.chat_mode,
             }
         )
 
@@ -701,6 +736,12 @@ class EmpireStrategist:
                     query=str(args.get("query") or ""),
                     owner_id=str(args["owner_id"]) if args.get("owner_id") else None,
                     chokepoints_only=bool(args.get("chokepoints_only", False)),
+                    direction=str(args["direction"]) if args.get("direction") else None,
+                    has_megastructure=bool(args.get("has_megastructure", False)),
+                    habitable_only=bool(args.get("habitable_only", False)),
+                    uncolonized_only=bool(args.get("uncolonized_only", False)),
+                    near_system_id=str(args["near_system_id"]) if args.get("near_system_id") else None,
+                    max_jumps=int(args.get("max_jumps") or 3),
                     limit=int(args.get("limit") or 20),
                 ),
                 events_out,
@@ -915,7 +956,7 @@ class EmpireStrategist:
         self,
         user_message: str,
         target_empire_id: Optional[str] = None,
-        max_steps: int = 6,
+        max_steps: Optional[int] = None,
         ui_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         raw_state = self._read_shared()
@@ -923,10 +964,10 @@ class EmpireStrategist:
         eid = target_empire_id or state.player_id or "0"
         if eid not in state.empires:
             eid = state.player_id or "0"
-        emp = state.empires.get(eid)
-        emp_name = emp.name if emp else eid
         bi = self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {}
-        clock = project_clock(state, bi)
+        eff_mode = self.effective_session_mode(bi)
+        active_tools = LIVE_COMMAND_TOOLS if eff_mode == "live_command" else REVIEW_TOOLS
+        effective_max_steps = max_steps if max_steps is not None else (6 if eff_mode == "live_command" else 4)
 
         ctx_line = ""
         if ui_context:
@@ -944,71 +985,74 @@ class EmpireStrategist:
         tool_traces: List[Dict[str, Any]] = []
         action_results: List[Dict[str, Any]] = []
 
+        briefing = build_strategic_briefing(
+            raw_state,
+            state,
+            eid,
+            knowledge=self.knowledge,
+            guard=self.guard,
+            bridge_info=bi,
+            journal=self.journal,
+            lang=self.ui_language,
+            session_mode=eff_mode,
+        )
+
         if not client.config.is_configured():
             reply = self._offline_briefing(raw_state, eid, user_message, tool_traces)
             self.chat_history.append({"role": "assistant", "content": reply})
             return {
                 "reply": reply,
                 "mode": "offline_advisor",
+                "session_mode": eff_mode,
+                "briefing_tokens": briefing["token_estimate"],
                 "target_empire_id": eid,
                 "tool_traces": tool_traces,
                 "actions": action_results,
                 "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
             }
 
-        player_emp = state.empires.get(state.player_id or "")
-        agenda_brief = ""
-        if player_emp and player_emp.council_agenda:
-            ag = player_emp.council_agenda
-            agenda_brief = (
-                f"｜当前议程：{ag.get('agenda') or '无'}（{round(float(ag.get('progress') or 0), 1)}%）"
-                f"｜待处理外交：{len(player_emp.incoming_actions)} 条"
-                f"｜局势：{len(player_emp.situations)} 条"
-            )
-
         playbook_block = compile_playbook_prompt(self.playbooks_enabled, self.ui_language)
-        delta_lines = []
         intent_lines = []
         try:
-            for d in self.journal.recent_deltas(campaign_id, limit=8):
-                delta_lines.append(f"- [{d.get('date')}] {d.get('kind')}: {d.get('summary')}")
             for it in self.journal.load_user_intents(campaign_id, limit=6):
                 intent_lines.append(f"- {sanitize_ai_reply(it.get('text') or '')}")
         except Exception:
             pass
-        journal_block = ""
-        if delta_lines or intent_lines:
-            parts = []
-            if delta_lines:
-                parts.append("近期局势变化日志：\n" + "\n".join(delta_lines))
-            if intent_lines:
-                parts.append("用户近期意图备忘（已脱敏易变数值）：\n" + "\n".join(intent_lines))
-            journal_block = "\n\n" + "\n\n".join(parts)
+        intent_block = (
+            "\n\n用户近期意图备忘（已脱敏易变数值）：\n" + "\n".join(intent_lines)
+            if intent_lines
+            else ""
+        )
 
         lang_rule = (
             "Respond clearly and concisely in English."
             if self.ui_language.startswith("en")
-            else "用清晰简洁的中文向用户汇报依据、已执行操作、待确认操作和潜在风险。"
+            else "用清晰简洁的中文向用户汇报依据、战略权衡、已执行/待确认操作与潜在风险。"
+        )
+        mode_rules = (
+            "当前为【离线复盘与战略讨论模式】（游戏未启动）：\n"
+            "- 下方《战略态势简报》已完整预注入帝国身份、经济贸易安全、殖民地、在研科技、内阁议程百分比、巨构/环世界与附近未殖民宜居星球空间索引（含方位与跳数）、外交情报与近期变化。\n"
+            "- **请优先直接基于简报回答讨论（目标 0–2 次工具调用）！** 不要为了查基础信息去挨个枚举星系；仅在简报未覆盖某个具体细节、事件脚本或 Wiki 机制时再精准调用工具。\n"
+            "- 不要尝试执行游戏内变更操作。"
+            if eff_mode == "review"
+            else "当前为【实时指挥模式】（游戏运行中）：\n"
+            "- 下方《战略态势简报》已完整预注入基础总览，请勿重复拉取基础信息。\n"
+            "- 需要操作游戏时直接调用玩家合法的原生指令工具；高风险或破坏性动作（及未知 Mod 事件）会自动暂停并等待玩家批准。"
         )
         system_prompt = (
             f"你是《群星》（Stellaris v4.6.2，macOS 原生注入桥）的最高帝国战略议会 AI。\n"
-            f"实时游戏时钟：日期 {clock['date']}（tick {clock['tick']}）｜"
-            f"{'已暂停' if clock['paused'] else ('运行中 ' + clock['speed_label']) if clock['paused'] is False else '静态存档'}"
-            f"｜注入连接：{'已连接 active' if clock['in_game'] else '未连接/只读存档'}\n"
-            f"当前目标帝国：[{eid}] {emp_name}（玩家帝国 ID：{state.player_id}）{agenda_brief}{ctx_line}\n"
             f"用户执政方针：{self.doctrine.doctrine_text}\n"
             f"当前托管执行模式：{self.doctrine.execution_mode}\n"
-            f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}\n\n"
-            "执政铁律：\n"
+            f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}"
+            f"{ctx_line}\n\n"
+            f"{mode_rules}\n"
+            "通用铁律：\n"
             "1. 严格遵守玩家可见视角，绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
-            "2. 提及日程、议程、科研进度、局势、首次接触、待答复外交、建造队列、游戏快慢或暂停时，先调用 `get_live_clock_and_schedule`。\n"
-            "3. 需要暂停/继续/调速（1x–5x）或同步快照时，直接调用 `control_game_clock`。\n"
-            "4. 花费资源、开启法令、切换政策前，先调用 `get_resource_and_trade_safety` 核查月结贸易协定承诺，绝不弄断活跃贸易协定。\n"
-            "5. 涉及凝聚力、传统树、飞升槽位、遗珍、领袖、派系或月度市场订单时，调用 `get_unity_traditions_and_relics`。\n"
-            "6. 所有游戏操作只使用玩家合法的原生 UI 指令；若启动台本身发现 bug 或缺失功能，可先调用 `inspect_console_code` / `search_console_code` 查明原因，再调用 `propose_self_evolution`（会暂停游戏并提交 diff 等待用户批准）。\n"
-            "7. 遇到事件或机制问题，主动调用 `lookup_event_script` 和/或 `search_stellaris_wiki` 查证。\n"
-            f"8. {lang_rule}"
-            + journal_block
+            "2. 提出建设、卖矿、殖民或附庸方案时，务必核对下方简报里的月结贸易安全、思潮/政体限制与帝国规模成本。\n"
+            "3. 若发现启动台本身有 bug 或功能缺失，可用 `inspect_console_code` / `search_console_code` + `propose_self_evolution` 提交 diff 提议等待批准。\n"
+            f"4. {lang_rule}\n\n"
+            f"{briefing['text']}"
+            + intent_block
             + (f"\n\n{playbook_block}" if playbook_block else "")
         )
 
@@ -1018,34 +1062,60 @@ class EmpireStrategist:
 
         final_text = ""
         user_msg_ref = self.chat_history[-1] if self.chat_history else None
+        seen_calls: set[tuple[str, str]] = set()
+        tool_counts: Dict[str, int] = {}
+        total_tool_calls = 0
+        MAX_TOTAL_TOOLS = 10
+        MAX_SYSTEM_DETAILS = 4
+
         try:
-            for _ in range(max_steps):
-                resp = client.chat(messages, tools=STRATEGIST_TOOLS)
+            for _ in range(effective_max_steps):
+                resp = client.chat(messages, tools=active_tools)
                 if not resp.tool_calls:
                     final_text = resp.content or "已完成分析。"
                     break
 
                 messages.append(resp.raw_message or {"role": "assistant", "content": resp.content})
                 for tc in resp.tool_calls:
-                    result, acts = self._run_tool(tc.name, tc.arguments, eid)
-                    action_results.extend(acts)
-                    tool_traces.append(
-                        {
-                            "tool": tc.name,
-                            "args": tc.arguments,
-                            "summary": _summarize_tool_result(tc.name, result),
-                        }
-                    )
+                    canon_args = json.dumps(tc.arguments or {}, ensure_ascii=False, sort_keys=True)
+                    call_sig = (tc.name, canon_args)
+                    cur_count = tool_counts.get(tc.name, 0)
+
+                    # Circuit breakers against duplicate & thrashing tool loops
+                    if call_sig in seen_calls:
+                        result: Any = {"notice": "本轮已调用过完全相同的工具参数，请直接使用已有结果并给出分析结论。"}
+                        acts: List[Dict[str, Any]] = []
+                    elif total_tool_calls >= MAX_TOTAL_TOOLS:
+                        result = {"notice": f"本轮已达到工具调用上限（{MAX_TOTAL_TOOLS} 次），请停止继续查表并立刻基于已有信息给出完整战略建议。"}
+                        acts = []
+                    elif tc.name == "get_system_detail" and cur_count >= MAX_SYSTEM_DETAILS:
+                        result = {"notice": f"单轮最多查看 {MAX_SYSTEM_DETAILS} 个星系详情，其余星系与附近宜居球已在预注入简报或 search_known_systems 中列出，请直接综合回答。"}
+                        acts = []
+                    else:
+                        seen_calls.add(call_sig)
+                        tool_counts[tc.name] = cur_count + 1
+                        total_tool_calls += 1
+                        result, acts = self._run_tool(tc.name, tc.arguments, eid)
+                        action_results.extend(acts)
+                        tool_traces.append(
+                            {
+                                "tool": tc.name,
+                                "args": tc.arguments,
+                                "summary": _summarize_tool_result(tc.name, result),
+                            }
+                        )
+
                     tool_text = json.dumps(result, ensure_ascii=False)[:6000]
-                    try:
-                        cur_raw = self._read_shared()
-                        cur_masked = apply_fog_of_war(cur_raw, cur_raw.player_id)
-                        att = build_attention_snapshot(cur_masked, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
-                        note = format_attention_note(att)
-                        if note:
-                            tool_text = f"{tool_text}\n\n{note}"
-                    except Exception:
-                        pass
+                    if eff_mode == "live_command":
+                        try:
+                            cur_raw = self._read_shared()
+                            cur_masked = apply_fog_of_war(cur_raw, cur_raw.player_id)
+                            att = build_attention_snapshot(cur_masked, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+                            note = format_attention_note(att)
+                            if note:
+                                tool_text = f"{tool_text}\n\n{note}"
+                        except Exception:
+                            pass
                     tool_msg: Dict[str, Any] = {
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -1056,7 +1126,15 @@ class EmpireStrategist:
                         tool_msg["gemini_call_id"] = tc.provider_call_id
                     messages.append(tool_msg)
             else:
-                final_text = "已达到本轮最大工具调用步数，请查看上方工具轨迹与待确认动作。"
+                # Guaranteed Final Synthesis (no more dead-end max-step error message!)
+                synth_note = (
+                    "Stop calling tools now. Synthesize a clear, direct, structured final answer using all pre-injected briefing data and tool results gathered above."
+                    if self.ui_language.startswith("en")
+                    else "请立即停止调用工具，直接结合上方预注入《战略态势简报》与已查询到的全部工具结果，给出清晰、有条理的最终战略分析与建议。"
+                )
+                messages.append({"role": "user", "content": synth_note})
+                synth_resp = client.chat(messages, tools=None)
+                final_text = (synth_resp.content or "").strip() or "已汇总当前简报与工具结果，请查看上方轨迹。"
         except Exception:
             if user_msg_ref is not None and self.chat_history and self.chat_history[-1] is user_msg_ref:
                 self.chat_history.pop()
@@ -1066,6 +1144,8 @@ class EmpireStrategist:
         return {
             "reply": final_text,
             "mode": f"llm:{client.config.provider}:{client.config.model}",
+            "session_mode": eff_mode,
+            "briefing_tokens": briefing["token_estimate"],
             "target_empire_id": eid,
             "tool_traces": tool_traces,
             "actions": action_results,

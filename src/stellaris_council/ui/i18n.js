@@ -155,6 +155,13 @@
       panel_diplomacy: "外交与星海共同体",
       panel_deltas: "最近变化",
       panel_playbooks: "策略技巧库",
+      session_review: "复盘讨论",
+      session_live: "实时指挥",
+      chat_mode_auto: "自动模式",
+      chat_mode_discuss: "仅复盘讨论",
+      chat_mode_command: "实时指挥",
+      voice_history_title: "最近语音记录（点击追加）",
+      voice_history_empty: "暂无语音记录。",
     },
     "en-US": {
       brand_sub: "Native macOS Bridge & Grand Council",
@@ -311,6 +318,13 @@
       panel_diplomacy: "Diplomacy & GalCom",
       panel_deltas: "Recent Deltas",
       panel_playbooks: "Playbooks",
+      session_review: "Review Mode",
+      session_live: "Live Command",
+      chat_mode_auto: "Auto Mode",
+      chat_mode_discuss: "Discuss Only",
+      chat_mode_command: "Live Command",
+      voice_history_title: "Recent Voice Transcripts (click to insert)",
+      voice_history_empty: "No voice transcripts yet.",
     },
   };
 

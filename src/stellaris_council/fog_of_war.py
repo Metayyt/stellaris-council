@@ -105,6 +105,28 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
                 if str(c.get("owner") or "") == vid
                 or (s.owner_id == vid and str(c.get("owner") or "") in communicated)
             ]
+            masked_hab = [
+                {
+                    **copy.deepcopy(hp),
+                    "owner_id": (
+                        str(hp.get("owner_id") or "")
+                        if str(hp.get("owner_id") or "") in communicated
+                        else ""
+                    ),
+                }
+                for hp in (s.habitable_planets or [])
+            ]
+            masked_megas = [
+                {
+                    **copy.deepcopy(mg),
+                    "owner_id": (
+                        str(mg.get("owner_id") or "")
+                        if str(mg.get("owner_id") or "") in communicated
+                        else ""
+                    ),
+                }
+                for mg in (s.megastructures or [])
+            ]
             masked_systems[sid] = StarSystem(
                 id=s.id,
                 name=s.name,
@@ -118,6 +140,8 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
                 fleet_ids=[f for f in s.fleet_ids if f in vis_fleets],
                 flags=flags,
                 claims=masked_claims,
+                megastructures=masked_megas,
+                habitable_planets=masked_hab,
                 visibility="full",
             )
         else:
@@ -140,6 +164,8 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
                 fleet_ids=[f for f in s.fleet_ids if f in vis_fleets],
                 flags=[],
                 claims=[],
+                megastructures=[],
+                habitable_planets=[],
                 visibility="sensor_fringe",
             )
 

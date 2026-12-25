@@ -140,6 +140,16 @@ inline bool is_wanted_starbase_subkey(std::string_view key) {
     return kKeep.find(key) != kKeep.end();
 }
 
+inline bool is_wanted_megastructure_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "type",
+        "owner",
+        "coordinate",
+        "planet",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
 inline bool is_wanted_fleet_template_subkey(std::string_view key) {
     static const std::unordered_set<std::string_view> kKeep = {
         "fleet",
@@ -411,6 +421,10 @@ struct Parser {
                     skip_value();
                     continue;
                 }
+                if (depth_mode == 23 && !is_wanted_megastructure_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
                 if (!first) out.push_back(',');
                 first = false;
                 out.push_back('[');
@@ -431,6 +445,7 @@ struct Parser {
                     else if (depth_mode == 16 && key == "starbases") next_mode = 17;
                     else if (depth_mode == 17) next_mode = 18;
                     else if (depth_mode == 20) next_mode = 21;
+                    else if (depth_mode == 22) next_mode = 23;
                     if (!parse_block_contents(next_mode)) return false;
                 } else if (read_token(val, is_str)) {
                     append_json_escaped(out, val);
@@ -492,6 +507,7 @@ struct Parser {
                 else if (key == "starbase_mgr") mode = 16;
                 else if (key == "astral_rifts") mode = 19;
                 else if (key == "fleet_template") mode = 20;
+                else if (key == "megastructures") mode = 22;
                 if (!parse_block_contents(mode)) return false;
             } else if (read_token(val, is_str)) {
                 append_json_escaped(out, val);

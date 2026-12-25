@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .fog_of_war import apply_fog_of_war
-from .galaxy import analyze_ai_empires, galaxy_summary
+from .galaxy import analyze_ai_empires, cardinal_direction, galaxy_summary, shortest_path_jumps
 from .knowledge import (
     LocalGameKnowledge,
     evaluate_agenda_eligibility,
@@ -30,6 +30,53 @@ SPEED_LABELS = {
     3: "4x（快速）",
     4: "5x（最快）",
 }
+
+
+_AGENDA_COST_CONSTANTS: Dict[str, float] = {
+    "@base_tradition_agenda_cost": 6000.0,
+    "@base_council_agenda_cost": 7000.0,
+    "@base_agenda_cost": 7000.0,
+}
+
+
+def compute_agenda_progress_metrics(
+    raw_progress: float,
+    agenda_cost_str: str = "",
+    empire_size: float = 100.0,
+) -> tuple[float, float, float]:
+    """Return ``(progress_pct, progress_raw, estimated_cost)`` for a council agenda.
+
+    Stellaris 4.x saves store ``council_agenda_progress`` as raw unity points
+    (e.g. ``5948.3`` out of ``~7000``), whereas unit fixtures may already pass a
+    0–100 percentage. Values ``<= 100.0`` are kept as percentages directly.
+    """
+    raw = float(raw_progress or 0.0)
+    cost_str = str(agenda_cost_str or "").strip()
+    base_cost = _AGENDA_COST_CONSTANTS.get(cost_str, 0.0)
+    if base_cost <= 0.0:
+        try:
+            base_cost = float(cost_str)
+        except ValueError:
+            base_cost = 7000.0
+    scale = 1.0 + max(0.0, float(empire_size or 100.0) - 100.0) * 0.002
+    est_cost = round(base_cost * scale, 1)
+    if raw <= 100.0:
+        return (round(max(0.0, raw), 1), round(raw, 1), est_cost)
+    pct = round(min(100.0, (raw / max(1.0, est_cost)) * 100.0), 1)
+    return (pct, round(raw, 1), est_cost)
+
+
+def _find_capital_system(state: GameState, empire_id: Optional[str] = None):
+    eid = empire_id or state.player_id or ""
+    emp = state.empires.get(eid)
+    if emp and emp.capital_planet_id and emp.capital_planet_id in emp.planets:
+        sid = emp.planets[emp.capital_planet_id].system_id
+        if sid and sid in state.systems:
+            return state.systems[sid]
+    for s in state.systems.values():
+        if s.owner_id == eid:
+            return s
+    return None
 
 
 def project_clock(state: GameState, bridge_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -83,10 +130,18 @@ def project_schedule_and_agenda(
         }
         for k, v in (raw_ag.get("cooldowns") or {}).items()
     ]
+    ag_pct, ag_raw_pts, ag_est_cost = compute_agenda_progress_metrics(
+        float(raw_ag.get("progress") or 0.0),
+        str(ag_meta.get("agenda_cost") or ""),
+        float((emp.metrics or {}).get("empire_size") or 100.0),
+    )
     council_out = {
         "agenda": ag_key,
         "agenda_label": ag_meta.get("label", ag_key) if ag_key else "",
-        "progress": round(float(raw_ag.get("progress") or 0.0), 1),
+        "progress": ag_pct,
+        "progress_raw": ag_raw_pts,
+        "estimated_cost": ag_est_cost,
+        "ready": bool(ag_key and ag_pct >= 100.0),
         "agenda_cost": ag_meta.get("agenda_cost", ""),
         "next_election": raw_ag.get("next_election") or "",
         "cooldowns": cooldowns_out,
@@ -196,9 +251,11 @@ def project_map(state: GameState, strict_fog: bool = True) -> Dict[str, Any]:
     edges_seen = set()
     edges: List[List[str]] = []
     owner_names: Dict[str, str] = {}
+    cap_sys = _find_capital_system(state, state.player_id)
     for sid, s in state.systems.items():
         if s.owner_id and s.owner_id in state.empires:
             owner_names[s.owner_id] = state.empires[s.owner_id].name
+        d_en, d_zh = cardinal_direction(s, cap_sys)
         systems_out.append(
             {
                 "id": s.id,
@@ -213,6 +270,11 @@ def project_map(state: GameState, strict_fog: bool = True) -> Dict[str, Any]:
                 "bypasses": len(s.bypasses),
                 "planets": len(s.planet_ids),
                 "fleets": len(s.fleet_ids),
+                "direction": d_en,
+                "direction_zh": d_zh,
+                "megastructures": [m.get("label") or m.get("type") for m in (s.megastructures or [])],
+                "habitable_count": len(s.habitable_planets or []),
+                "uncolonized_habitable_count": sum(1 for h in (s.habitable_planets or []) if not h.get("colonized")),
             }
         )
         for nb in s.hyperlanes:
@@ -250,11 +312,15 @@ def project_system(state: GameState, sys_id: str) -> Dict[str, Any]:
                         "num_pops": pl.num_pops if pl.num_pops > 0 else None,
                     }
                 )
+    cap_sys = _find_capital_system(state, state.player_id)
+    d_en, d_zh = cardinal_direction(sys, cap_sys)
     return {
         "id": sys.id,
         "name": sys.name,
         "x": sys.x,
         "y": sys.y,
+        "direction": d_en,
+        "direction_zh": d_zh,
         "visibility": sys.visibility,
         "star_class": sys.star_class,
         "owner_id": sys.owner_id,
@@ -283,6 +349,8 @@ def project_system(state: GameState, sys_id: str) -> Dict[str, Any]:
             }
             for c in (sys.claims or [])
         ],
+        "megastructures": list(sys.megastructures or []),
+        "habitable_planets": list(sys.habitable_planets or []),
         "colonies": planets,
     }
 
@@ -880,22 +948,75 @@ def project_fleets_and_wars(
     }
 
 
+_DIR_ALIASES: Dict[str, str] = {
+    "north": "north", "n": "north", "北": "north", "北方": "north", "北边": "north",
+    "south": "south", "s": "south", "南": "south", "南方": "south", "南边": "south",
+    "east": "east", "e": "east", "东": "east", "东方": "east", "东边": "east",
+    "west": "west", "w": "west", "西": "west", "西方": "west", "西边": "west",
+    "northeast": "northeast", "ne": "northeast", "东北": "northeast",
+    "northwest": "northwest", "nw": "northwest", "西北": "northwest",
+    "southeast": "southeast", "se": "southeast", "东南": "southeast",
+    "southwest": "southwest", "sw": "southwest", "西南": "southwest",
+    "center": "center", "核心": "center", "中部": "center",
+}
+
+
 def search_known_systems(
     state: GameState,
     query: str = "",
     owner_id: Optional[str] = None,
     chokepoints_only: bool = False,
+    direction: Optional[str] = None,
+    has_megastructure: bool = False,
+    habitable_only: bool = False,
+    uncolonized_only: bool = False,
+    near_system_id: Optional[str] = None,
+    max_jumps: int = 3,
     limit: int = 25,
 ) -> List[Dict[str, Any]]:
     q = (query or "").strip().lower()
+    want_dir = _DIR_ALIASES.get((direction or "").strip().lower(), "") if direction else ""
+    cap_sys = _find_capital_system(state, state.player_id)
+    near_sid = str(near_system_id).strip() if near_system_id else ""
     hits: List[Dict[str, Any]] = []
     for s in state.systems.values():
         if owner_id and s.owner_id != owner_id:
             continue
         if chokepoints_only and not s.is_chokepoint:
             continue
-        if q and q not in s.name.lower() and q not in s.id.lower() and q not in (s.star_class or "").lower():
+        d_en, d_zh = cardinal_direction(s, cap_sys)
+        if want_dir and want_dir not in d_en and d_en != want_dir:
             continue
+        megas = list(s.megastructures or [])
+        habs = list(s.habitable_planets or [])
+        if has_megastructure and not megas and not any("ringworld" in str(h.get("planet_class") or "") for h in habs):
+            continue
+        if habitable_only and not habs:
+            continue
+        if uncolonized_only and not any(not h.get("colonized") for h in habs):
+            continue
+        if q:
+            hay = " ".join(
+                [
+                    s.name,
+                    s.id,
+                    s.star_class or "",
+                    *(str(m.get("type") or "") + " " + str(m.get("label") or "") for m in megas),
+                    *(str(h.get("name") or "") + " " + str(h.get("planet_class_label") or "") for h in habs),
+                ]
+            ).lower()
+            if q not in hay:
+                continue
+        jumps_near: Optional[int] = None
+        if near_sid and near_sid in state.systems:
+            jumps_near = shortest_path_jumps(state.systems, {near_sid}, {s.id}, max_depth=max(1, int(max_jumps)))
+            if jumps_near is None:
+                continue
+        jumps_cap = (
+            shortest_path_jumps(state.systems, {cap_sys.id}, {s.id}, max_depth=20)
+            if cap_sys is not None
+            else None
+        )
         hits.append(
             {
                 "id": s.id,
@@ -909,13 +1030,22 @@ def search_known_systems(
                 ),
                 "star_class": s.star_class,
                 "is_chokepoint": s.is_chokepoint,
+                "direction": d_en,
+                "direction_zh": d_zh,
+                "jumps_from_capital": jumps_cap,
+                "jumps_from_target": jumps_near,
                 "hyperlanes": len(s.hyperlanes),
                 "colonies": len(s.planet_ids),
+                "megastructures": megas,
+                "habitable_planets": habs,
             }
         )
-        if len(hits) >= limit:
-            break
-    return hits
+    hits.sort(key=lambda r: (
+        r["jumps_from_target"] if r["jumps_from_target"] is not None else 999,
+        r["jumps_from_capital"] if r["jumps_from_capital"] is not None else 999,
+        r["name"],
+    ))
+    return hits[: max(1, int(limit))]
 
 
 def get_masked_state(raw_state: GameState, strict_fog: bool = True) -> GameState:

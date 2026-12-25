@@ -1669,5 +1669,190 @@ class GeminiThoughtSigAndOrchWorkbenchTest(unittest.TestCase):
         self.assertIn("README.md", readme_zh)
 
 
+class VoiceBriefingAndDualModeTest(unittest.TestCase):
+    def test_agenda_progress_percentage_and_spatial_megastructures(self) -> None:
+        from stellaris_council.attention import build_attention_snapshot
+        from stellaris_council.galaxy import cardinal_direction
+        from stellaris_council.projection import compute_agenda_progress_metrics, search_known_systems
+
+        pct, raw, est = compute_agenda_progress_metrics(5948.3, "@base_tradition_agenda_cost", 100.0)
+        self.assertEqual(raw, 5948.3)
+        self.assertEqual(est, 6000.0)
+        self.assertAlmostEqual(pct, 99.1, places=1)
+        self.assertLess(pct, 100.0)
+
+        # Percentage inputs <= 100 stay untouched
+        self.assertEqual(compute_agenda_progress_metrics(65.0, "", 100.0)[0], 65.0)
+
+        cap = StarSystem(id="s0", name="Sol", x=0.0, y=0.0, owner_id="0", hyperlanes=["s1", "s2"])
+        south_rw = StarSystem(
+            id="s1",
+            name="RingSouth",
+            x=0.0,
+            y=50.0,
+            hyperlanes=["s0", "s2"],
+            megastructures=[{"id": "m1", "type": "ring_world_ruined", "label": "废弃的环形世界区段", "owner_id": ""}],
+            habitable_planets=[{"id": "p9", "name": "NearOcean", "planet_class": "pc_ocean", "planet_class_label": "海洋星球", "size": 14, "colonized": False, "owner_id": ""}],
+        )
+        east_fringe = StarSystem(
+            id="s2",
+            name="EastSecret",
+            x=-40.0,  # -X_save == East on screen!
+            y=0.0,
+            hyperlanes=["s0", "s1"],
+            megastructures=[{"id": "m2", "type": "dyson_sphere_ruined", "label": "Dyson", "owner_id": ""}],
+            habitable_planets=[{"id": "p8", "name": "HiddenGaia", "planet_class": "pc_gaia", "size": 20, "colonized": False, "owner_id": ""}],
+        )
+        self.assertEqual(cardinal_direction(south_rw, cap), ("south", "南"))
+        self.assertEqual(cardinal_direction(east_fringe, cap), ("east", "东"))
+
+        emp = Empire(
+            id="0",
+            name="Player",
+            persona=Persona("P", "tech", "calm"),
+            capital_planet_id="p0",
+            planets={"p0": Planet(id="p0", name="Earth", owner_id="0", system_id="s0")},
+            visited_systems=["s0", "s1"],
+            known_hyperlane_systems=["s0", "s1", "s2"],
+            council_agenda={"agenda": "agenda_chart_the_unknown", "progress": 5948.3},
+            metrics={"empire_size": 100.0},
+        )
+        state = GameState(date="2212.07.01", player_id="0", empires={"0": emp}, systems={"s0": cap, "s1": south_rw, "s2": east_fringe})
+        masked = apply_fog_of_war(state, "0")
+
+        # sensor_fringe strips megastructures & habitable_planets strictly
+        self.assertEqual(masked.systems["s2"].megastructures, [])
+        self.assertEqual(masked.systems["s2"].habitable_planets, [])
+        self.assertEqual(len(masked.systems["s1"].megastructures), 1)
+
+        # attention.py MUST NOT raise false agenda_ready at 5948.3 raw points (~85% of 7000 fallback)
+        att = build_attention_snapshot(masked, bridge=None, knowledge=None, guard=None, empire_id="0")
+        self.assertFalse(any(a["id"] == "agenda_ready" for a in att["alerts"]))
+
+        # spatial search supports direction + has_megastructure + uncolonized_only
+        rw_hits = search_known_systems(masked, direction="南", has_megastructure=True)
+        self.assertEqual([h["id"] for h in rw_hits], ["s1"])
+        near_hits = search_known_systems(masked, uncolonized_only=True, near_system_id="s1", max_jumps=1)
+        self.assertEqual([h["id"] for h in near_hits], ["s1"])
+
+    def test_strategic_briefing_cache_and_dual_mode_circuit_breaker(self) -> None:
+        from stellaris_council.advisor import LIVE_COMMAND_TOOLS, REVIEW_TOOLS
+        from stellaris_council.briefing import build_strategic_briefing, clear_briefing_cache
+        from stellaris_council.llm_client import LLMResponse, ToolCall
+
+        clear_briefing_cache()
+        cap = StarSystem(id="s0", name="Sol", x=0.0, y=0.0, owner_id="0", hyperlanes=["s1"])
+        south_rw = StarSystem(
+            id="s1",
+            name="特雷纳卡",
+            x=0.0,
+            y=60.0,
+            hyperlanes=["s0"],
+            megastructures=[{"id": "m1", "type": "ring_world_ruined", "label": "废弃的环形世界区段", "owner_id": ""}],
+            habitable_planets=[{"id": "p9", "name": "伊夫洛尔IIIa", "planet_class": "pc_ocean", "planet_class_label": "海洋星球", "size": 13, "colonized": False, "owner_id": ""}],
+        )
+        emp = Empire(
+            id="0",
+            name="太平天国",
+            persona=Persona("P", "tech", "calm"),
+            capital_planet_id="p0",
+            planets={"p0": Planet(id="p0", name="地球", owner_id="0", system_id="s0")},
+            visited_systems=["s0", "s1"],
+            known_hyperlane_systems=["s0", "s1"],
+        )
+        state = GameState(date="2212.07.01", player_id="0", empires={"0": emp}, systems={"s0": cap, "s1": south_rw})
+        masked = apply_fog_of_war(state, "0")
+
+        b1 = build_strategic_briefing(state, masked, "0", lang="zh-CN", session_mode="review")
+        b2 = build_strategic_briefing(state, masked, "0", lang="zh-CN", session_mode="review")
+        self.assertIs(b1, b2)  # LRU cache hit
+        self.assertIn("特雷纳卡", b1["text"])
+        self.assertIn("伊夫洛尔IIIa", b1["text"])
+        self.assertIn("废弃的环形世界区段", b1["text"])
+
+        # REVIEW_TOOLS excludes live mutation tools
+        review_names = {t["name"] for t in REVIEW_TOOLS}
+        live_names = {t["name"] for t in LIVE_COMMAND_TOOLS}
+        self.assertNotIn("propose_empire_action", review_names)
+        self.assertNotIn("run_until", review_names)
+        self.assertIn("propose_empire_action", live_names)
+
+        # Circuit breaker + guaranteed tools=None final synthesis
+        seen_tools_arg: list[bool] = []
+
+        class LoopingLLM:
+            config = LLMConfig(preset="gemini", provider="gemini", base_url="https://example.invalid", api_key="x", model="gemini-2.5-flash")
+
+            def chat(self, messages, tools=None, max_tokens=None):
+                seen_tools_arg.append(tools is not None)
+                if tools is None:
+                    return LLMResponse(content="综合分析完成：建议殖民伊夫洛尔IIIa。")
+                return LLMResponse(
+                    content="",
+                    tool_calls=[ToolCall(id="t1", name="get_system_detail", arguments={"system_id": "s1"})],
+                    raw_message={"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "get_system_detail", "arguments": "{\"system_id\": \"s1\"}"}}]},
+                )
+
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_dual_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        bridge._state = state
+        strat = EmpireStrategist(bridge=bridge, llm_client=LoopingLLM(), knowledge=LocalGameKnowledge(Path("/tmp/sc_no_kb")))
+        res = strat.chat_and_act("分析南边环世界", max_steps=2)
+        self.assertEqual(res["session_mode"], "review")
+        self.assertEqual(len(res["tool_traces"]), 1)  # duplicate call deduped!
+        self.assertEqual(seen_tools_arg, [True, True, False])  # forced final synthesis with tools=None
+        self.assertIn("伊夫洛尔IIIa", res["reply"])
+
+    def test_voice_continuous_app_and_resizable_composer_ui(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        mm = (root / "native" / "macos_app" / "StellarisCouncilApp.mm").read_text(encoding="utf-8")
+        for sym in ("committedVoiceText", "voiceRotateTimer", "userWantsVoiceRecording", "startRecognitionTaskForGeneration"):
+            self.assertIn(sym, mm)
+
+        ui_dir = root / "src" / "stellaris_council" / "ui"
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        for marker in ("chatInputResizer", "btnVoiceHistory", "voiceHistoryPopover", "sessionModeBadge", "chatModeSelect"):
+            self.assertIn(marker, html)
+        self.assertIn("sc_voice_history_v1", app_js)
+        self.assertIn("voiceBaseText", app_js)
+
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_brief_http_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        demo = build_demo_state()
+        demo.player_id = "technocracy"
+        bridge._state = demo
+        app = ConsoleApp(bridge=bridge)
+        server = create_server(app, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/briefing", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("text", data)
+                self.assertIn("token_estimate", data)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/mode",
+                data=json.dumps({"chat_mode": "discuss"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(res["session_mode"], "review")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

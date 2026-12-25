@@ -363,6 +363,7 @@ DEFAULT_FAST_SECTIONS: Set[str] = {
     "council_positions",
     "archaeological_sites",
     "astral_rifts",
+    "megastructures",
     "leaders",
     "pop_factions",
 }

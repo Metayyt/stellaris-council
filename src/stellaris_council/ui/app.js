@@ -44,6 +44,9 @@
     uiLang: "zh-CN",
     voiceLocale: "zh-CN",
     activeVoiceTarget: null,
+    voiceBaseText: "",
+    voiceCommittedText: "",
+    userWantsVoiceRecording: false,
     webRec: null,
     voiceInputs: {},
   };
@@ -99,17 +102,84 @@
     };
   }
 
-  // ---------------- Native macOS / Browser Voice Input ----------------
+  // ---------------- Native macOS / Browser Voice Input (Continuous + History) ----------------
+  const VOICE_HISTORY_KEY = "sc_voice_history_v1";
+
+  function loadVoiceHistory() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(VOICE_HISTORY_KEY) || "[]");
+      return Array.isArray(arr) ? arr.slice(0, 25) : [];
+    } catch { return []; }
+  }
+
+  function pushVoiceHistory(text) {
+    const clean = String(text || "").trim();
+    if (clean.length < 2) return;
+    const list = loadVoiceHistory().filter((x) => x.text !== clean);
+    list.unshift({ text: clean, ts: new Date().toLocaleTimeString() });
+    try {
+      localStorage.setItem(VOICE_HISTORY_KEY, JSON.stringify(list.slice(0, 25)));
+    } catch {}
+    renderVoiceHistoryList();
+  }
+
+  function renderVoiceHistoryList() {
+    const box = $("voiceHistoryList");
+    if (!box) return;
+    const list = loadVoiceHistory();
+    if (!list.length) {
+      box.innerHTML = `<div class="muted" style="font-size:11.5px;padding:6px;">${escapeHtml(t("voice_history_empty", "暂无语音记录。"))}</div>`;
+      return;
+    }
+    box.innerHTML = list.map((it, idx) =>
+      `<button type="button" class="voice-history-item" data-vh-idx="${idx}"><span class="muted" style="font-size:10px;">[${escapeHtml(it.ts)}]</span> ${escapeHtml(it.text)}</button>`
+    ).join("");
+    box.querySelectorAll("[data-vh-idx]").forEach((btn) => {
+      btn.onclick = () => {
+        const item = list[Number(btn.dataset.vhIdx)];
+        const el = $("chatInput");
+        if (item && el) {
+          const cur = el.value.trim();
+          el.value = cur ? `${cur} ${item.text}` : item.text;
+          autoGrowTextarea(el, 320);
+          el.focus();
+        }
+        $("voiceHistoryPopover")?.classList.add("hidden");
+      };
+    });
+  }
+
+  function autoGrowTextarea(el, maxH = 160) {
+    if (!el || el.tagName !== "TEXTAREA") return;
+    el.style.height = "auto";
+    const next = Math.min(maxH, Math.max(el.id === "chatInput" ? (wb?.chatInputHeight || 74) : 34, el.scrollHeight + 2));
+    el.style.height = `${next}px`;
+  }
+
   function setMicRecordingVisual(targetId, active) {
     document.querySelectorAll(".mic-btn").forEach((b) => {
       b.classList.toggle("recording", active && b.dataset.voiceTarget === targetId);
     });
   }
 
-  function writeVoiceText(targetId, text) {
+  function joinVoiceParts(base, spoken) {
+    const b = String(base || "").trimEnd();
+    const s = String(spoken || "").trim();
+    if (!b) return s;
+    if (!s) return b;
+    const last = b[b.length - 1];
+    const first = s[0];
+    const needSpace = /[A-Za-z0-9]/.test(last) && /[A-Za-z0-9]/.test(first);
+    return b + (needSpace ? " " : "") + s;
+  }
+
+  function writeVoiceText(targetId, spokenText, useBase = true) {
     const el = state.voiceInputs[targetId] || $(targetId);
     if (!el) return;
-    el.value = text;
+    el.value = useBase ? joinVoiceParts(state.voiceBaseText, spokenText) : String(spokenText || "");
+    if (el.tagName === "TEXTAREA") {
+      autoGrowTextarea(el, el.id === "chatInput" ? 360 : 160);
+    }
     el.focus();
   }
 
@@ -118,16 +188,22 @@
     if (ev.type === "start") {
       state.activeVoiceTarget = tid;
       setMicRecordingVisual(tid, true);
-    } else if (ev.type === "partial" || ev.type === "final") {
-      writeVoiceText(tid, ev.text || "");
-      if (ev.type === "final") {
-        setMicRecordingVisual(tid, false);
-        state.activeVoiceTarget = null;
+    } else if (ev.type === "partial") {
+      writeVoiceText(tid, ev.text || "", true);
+    } else if (ev.type === "final") {
+      if (ev.text) {
+        writeVoiceText(tid, ev.text, true);
+        pushVoiceHistory(ev.text);
       }
+      state.userWantsVoiceRecording = false;
+      setMicRecordingVisual(tid, false);
+      state.activeVoiceTarget = null;
     } else if (ev.type === "end") {
+      state.userWantsVoiceRecording = false;
       setMicRecordingVisual(tid, false);
       state.activeVoiceTarget = null;
     } else if (ev.type === "error") {
+      state.userWantsVoiceRecording = false;
       setMicRecordingVisual(tid, false);
       state.activeVoiceTarget = null;
       appendMsg("ai", `语音输入提示：${ev.error || "识别失败"}`);
@@ -135,6 +211,7 @@
   };
 
   function stopAnyVoice() {
+    state.userWantsVoiceRecording = false;
     if (window.__STELLARIS_NATIVE_VOICE__ && window.webkit?.messageHandlers?.voiceInput) {
       window.webkit.messageHandlers.voiceInput.postMessage({ action: "stop" });
     }
@@ -142,10 +219,64 @@
       try { state.webRec.stop(); } catch {}
       state.webRec = null;
     }
+    if (state.voiceCommittedText) {
+      pushVoiceHistory(state.voiceCommittedText);
+      state.voiceCommittedText = "";
+    }
     if (state.activeVoiceTarget) {
       setMicRecordingVisual(state.activeVoiceTarget, false);
       state.activeVoiceTarget = null;
     }
+  }
+
+  function startWebSpeechSession(targetId) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      appendMsg("ai", "当前环境不支持网页语音识别；请直接使用 Stellaris Council.app，或使用系统听写（连按两次 Fn）。");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = state.voiceLocale;
+    rec.interimResults = true;
+    rec.continuous = true;
+    state.webRec = rec;
+    state.activeVoiceTarget = targetId;
+    setMicRecordingVisual(targetId, true);
+    let sessionFinal = "";
+    rec.onresult = (e) => {
+      let interim = "";
+      let finals = "";
+      for (let i = 0; i < e.results.length; i++) {
+        const chunk = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finals += chunk;
+        else interim += chunk;
+      }
+      sessionFinal = finals;
+      const combined = joinVoiceParts(state.voiceCommittedText, joinVoiceParts(finals, interim));
+      writeVoiceText(targetId, combined, true);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "no-speech" && state.userWantsVoiceRecording) return;
+      appendMsg("ai", `语音识别提示：${e.error}`);
+      stopAnyVoice();
+    };
+    rec.onend = () => {
+      if (sessionFinal) {
+        state.voiceCommittedText = joinVoiceParts(state.voiceCommittedText, sessionFinal);
+      }
+      if (state.userWantsVoiceRecording) {
+        try { setTimeout(() => { if (state.userWantsVoiceRecording) startWebSpeechSession(targetId); }, 80); } catch {}
+        return;
+      }
+      if (state.voiceCommittedText) {
+        pushVoiceHistory(state.voiceCommittedText);
+        state.voiceCommittedText = "";
+      }
+      setMicRecordingVisual(targetId, false);
+      state.activeVoiceTarget = null;
+      state.webRec = null;
+    };
+    rec.start();
   }
 
   function toggleVoice(targetId) {
@@ -154,6 +285,12 @@
       return;
     }
     stopAnyVoice();
+
+    // Preserve whatever text is already in the target input before speaking!
+    const el = state.voiceInputs[targetId] || $(targetId);
+    state.voiceBaseText = el ? el.value : "";
+    state.voiceCommittedText = "";
+    state.userWantsVoiceRecording = true;
 
     if (window.__STELLARIS_NATIVE_VOICE__ && window.webkit?.messageHandlers?.voiceInput) {
       state.activeVoiceTarget = targetId;
@@ -165,34 +302,7 @@
       });
       return;
     }
-
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      appendMsg("ai", "当前环境不支持网页语音识别；请直接使用 Stellaris Council.app，或使用系统听写（连按两次 Fn）。");
-      return;
-    }
-    const rec = new SR();
-    rec.lang = state.voiceLocale;
-    rec.interimResults = true;
-    rec.continuous = false;
-    state.webRec = rec;
-    state.activeVoiceTarget = targetId;
-    setMicRecordingVisual(targetId, true);
-    rec.onresult = (e) => {
-      let text = "";
-      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
-      writeVoiceText(targetId, text);
-    };
-    rec.onerror = (e) => {
-      appendMsg("ai", `语音识别提示：${e.error}`);
-      stopAnyVoice();
-    };
-    rec.onend = () => {
-      setMicRecordingVisual(targetId, false);
-      state.activeVoiceTarget = null;
-      state.webRec = null;
-    };
-    rec.start();
+    startWebSpeechSession(targetId);
   }
 
   function mountVoiceBars() {
@@ -208,10 +318,12 @@
       micBtn.textContent = "🎤";
       micBtn.onclick = () => toggleVoice(inputId);
 
-      const input = document.createElement("input");
+      const input = document.createElement("textarea");
       input.id = inputId;
+      input.rows = 1;
       input.className = "voice-input";
       input.placeholder = placeholder;
+      input.addEventListener("input", () => autoGrowTextarea(input, 160));
       state.voiceInputs[inputId] = input;
 
       const sendBtn = document.createElement("button");
@@ -223,11 +335,12 @@
         const text = input.value.trim();
         if (!text) return;
         input.value = "";
+        input.style.height = "";
         sendChat(text, scope);
       };
       sendBtn.onclick = fire;
       input.onkeydown = (e) => {
-        if (e.key === "Enter") { e.preventDefault(); fire(); }
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); fire(); }
       };
 
       bar.innerHTML = "";
@@ -368,6 +481,7 @@
     }
 
     renderLlmBadge(st.llm);
+    renderSessionMode(st.session_mode, st.chat_mode);
 
     const pausedStr = st.paused === true ? t("pause") : st.paused === false ? `${(st.speed ?? 0) + 1}x` : "Snapshot";
     $("dateBadge").textContent = `${st.date || "--"} · ${pausedStr}`;
@@ -2733,9 +2847,69 @@
     }
   });
 
+  function renderSessionMode(sessionMode, chatMode) {
+    const badge = $("sessionModeBadge");
+    if (badge) {
+      const isLive = sessionMode === "live_command";
+      badge.className = `badge ${isLive ? "badge-ok" : "badge-info"}`;
+      badge.textContent = isLive ? t("session_live", "实时指挥") : t("session_review", "复盘讨论");
+    }
+    const sel = $("chatModeSelect");
+    if (sel && chatMode) sel.value = chatMode;
+  }
+
+  function initChatComposerResizerAndHistory() {
+    const resizer = $("chatInputResizer");
+    const ta = $("chatInput");
+    if (ta && wb && wb.chatInputHeight) {
+      ta.style.height = `${Math.max(54, Math.min(360, Number(wb.chatInputHeight) || 74))}px`;
+    }
+    if (resizer && ta) {
+      resizer.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = ta.getBoundingClientRect().height || 74;
+        const onMove = (mv) => {
+          const nextH = Math.max(54, Math.min(360, Math.round(startH + (startY - mv.clientY))));
+          ta.style.height = `${nextH}px`;
+          if (wb) wb.chatInputHeight = nextH;
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          saveWorkbenchState();
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      resizer.addEventListener("dblclick", () => {
+        ta.style.height = "74px";
+        if (wb) { wb.chatInputHeight = 74; saveWorkbenchState(); }
+      });
+    }
+    if ($("btnVoiceHistory")) {
+      $("btnVoiceHistory").onclick = () => {
+        const pop = $("voiceHistoryPopover");
+        if (!pop) return;
+        renderVoiceHistoryList();
+        pop.classList.toggle("hidden");
+      };
+    }
+    $("btnCloseVoiceHistory") && ($("btnCloseVoiceHistory").onclick = () => $("voiceHistoryPopover")?.classList.add("hidden"));
+    $("btnClearVoiceHistory") && ($("btnClearVoiceHistory").onclick = () => {
+      try { localStorage.removeItem(VOICE_HISTORY_KEY); } catch {}
+      renderVoiceHistoryList();
+    });
+    $("chatModeSelect") && ($("chatModeSelect").onchange = async (e) => {
+      const res = await apiPost("/api/chat/mode", { chat_mode: e.target.value });
+      if (res.ok) renderSessionMode(res.session_mode, res.chat_mode);
+    });
+  }
+
   mountVoiceBars();
   initWorkspaceResizer();
   initCardReorderAndPopout();
+  initChatComposerResizerAndHistory();
   applySplitState();
   if (!state.compactMode && wb.preset !== "standard") {
     applyLayoutPreset(wb.preset, false);

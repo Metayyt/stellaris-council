@@ -75,6 +75,8 @@ class StarSystem:
     border_neighbors: List[str] = field(default_factory=list)
     flags: List[str] = field(default_factory=list)
     claims: List[Dict[str, Any]] = field(default_factory=list)
+    megastructures: List[Dict[str, Any]] = field(default_factory=list)
+    habitable_planets: List[Dict[str, Any]] = field(default_factory=list)
     visibility: str = "full"  # "full" | "sensor_fringe"
 
 

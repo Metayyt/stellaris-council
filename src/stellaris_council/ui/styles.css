@@ -101,8 +101,9 @@ code, pre {
 .voice-bar-compact { margin-top: 8px; padding: 5px 7px; gap: 5px; background: var(--surface-subtle); }
 .voice-input {
   flex: 1; min-width: 80px; border: 1px solid var(--border); border-radius: 6px;
-  padding: 5px 8px; font-size: 12px; color: var(--ink); background: var(--surface-subtle);
-  outline: none;
+  padding: 6px 8px; font-size: 12px; color: var(--ink); background: var(--surface-subtle);
+  outline: none; font-family: inherit; line-height: 1.4;
+  resize: vertical; min-height: 32px; max-height: 180px;
 }
 .voice-input:focus { border-color: var(--accent); background: var(--surface); }
 .mic-btn {
@@ -603,7 +604,37 @@ body.compact-mode .compact-hud { display: flex !important; }
   border-radius: 7px; padding: 8px; margin-top: 6px; font-size: 11.5px;
 }
 
-.chat-box { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); }
+.chat-box { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); position: relative; }
+.chat-input-resizer {
+  height: 7px; cursor: row-resize; background: var(--surface-subtle);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  position: relative; flex-shrink: 0; transition: background 0.12s;
+}
+.chat-input-resizer:hover { background: var(--accent-soft); }
+.chat-input-resizer::after {
+  content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 36px; height: 2px; border-radius: 2px; background: var(--border-strong);
+}
+.voice-history-popover {
+  position: absolute; left: 10px; right: 10px; bottom: 86px; z-index: 30;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px;
+  padding: 9px 10px; box-shadow: 0 12px 32px rgba(22, 32, 51, 0.16);
+}
+.voice-history-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow: auto; }
+.voice-history-item {
+  text-align: left; background: var(--surface-subtle); border: 1px solid var(--border);
+  border-radius: 7px; padding: 6px 8px; font-size: 11.5px; color: var(--ink); cursor: pointer;
+  line-height: 1.4;
+}
+.voice-history-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.chat-input-row {
+  display: flex; align-items: flex-end; gap: 5px; padding: 9px 12px;
+  background: var(--surface); flex-shrink: 0;
+}
+.chat-input-row textarea {
+  flex: 1; resize: vertical; min-height: 54px; max-height: 360px; height: 74px;
+  line-height: 1.45;
+}
 .chat-messages { flex: 1; overflow: auto; padding: 12px 13px; display: flex; flex-direction: column; gap: 8px; }
 .msg {
   padding: 9px 11px; border-radius: 10px; white-space: pre-wrap; line-height: 1.5; font-size: 12.2px;
@@ -625,11 +656,7 @@ body.compact-mode .compact-hud { display: flex !important; }
 }
 .chip:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
-.chat-input-row {
-  display: flex; align-items: center; gap: 5px; padding: 9px 12px;
-  border-top: 1px solid var(--border); background: var(--surface);
-}
-.chat-input-row textarea { flex: 1; resize: none; }
+/* legacy chat-input-row superseded above */
 
 /* Native LLM Preset Selector Grid */
 .preset-grid {
