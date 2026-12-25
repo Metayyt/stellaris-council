@@ -22,12 +22,23 @@ from .galaxy import analyze_ai_empires, galaxy_summary
 from .governor import PlanetGovernor
 from .knowledge import LocalGameKnowledge, WikiSearcher
 from .llm_client import LLMClient, load_llm_config
+from .playbooks import (
+    DEFAULT_ENABLED_PLAYBOOKS,
+    compile_playbook_prompt,
+    load_council_prefs,
+    save_council_prefs,
+)
 from .projection import (
     project_clock,
     project_empire,
     project_schedule_and_agenda,
     project_system,
     search_known_systems,
+)
+from .self_evolve import (
+    SelfEvolutionManager,
+    inspect_console_code,
+    search_console_code,
 )
 from .models import (
     Action,
@@ -214,8 +225,69 @@ STRATEGIST_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "get_unity_traditions_and_relics",
+        "description": "获取帝国凝聚力与飞升全局进度：已开启传统树与可点传统、可新开传统树、飞升槽位与可选飞升、已拥有遗珍、帝国领袖、派系满意度及月度市场订单。",
+        "parameters": {
+            "type": "object",
+            "properties": {"empire_id": {"type": "string"}},
+        },
+    },
+    {
+        "name": "inspect_console_code",
+        "description": "只读查阅本启动台仓库源码（用于在发现 bug 或能力缺失时定位问题，绝不触碰游戏本体）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "相对仓库根目录的路径，如 src/stellaris_council/projection.py"},
+                "start_line": {"type": "integer"},
+                "end_line": {"type": "integer"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "search_console_code",
+        "description": "在启动台源码目录（src/native/tests/tools）内只读搜索关键字。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "subdir": {"type": "string", "enum": ["src", "native", "tests", "tools"]},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "propose_self_evolution",
+        "description": "自我进化：当发现启动台存在 bug 或缺少功能时，先暂停游戏并提交一份带 unified diff 的代码修改提议等待用户批准。用户批准后会自动备份、运行单测、失败自动回滚。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "diagnosis": {"type": "string"},
+                "rationale": {"type": "string"},
+                "pause_game": {"type": "boolean"},
+                "rebuild_target": {"type": "string", "enum": ["none", "fastparse", "bridge", "app"]},
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "target": {"type": "string"},
+                            "replacement": {"type": "string"},
+                            "new_content": {"type": "string"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            "required": ["title", "diagnosis", "edits"],
+        },
+    },
+    {
         "name": "propose_empire_action",
-        "description": "向游戏桥接器提交纯玩家合法的帝国原生操作（与玩家手动点击一致）。支持 set_policy, add_edict, remove_edict, toggle_edict, select_research, set_designation, set_council_agenda, finish_agenda, early_finish_agenda, activate_tradition, activate_ascension_perk, set_paused, set_speed, sync_snapshot。",
+        "description": "向游戏桥接器提交纯玩家合法的帝国原生操作。支持 set_policy, add_edict, remove_edict, toggle_edict, select_research, cancel_research, toggle_auto_research, set_designation, ascend_planet, set_council_agenda, finish_agenda, early_finish_agenda, activate_tradition, activate_ascension_perk, activate_relic, set_situation_approach, hire_leader, fire_leader, reinforce_fleet, switch_fleet_stance, set_paused, set_speed, sync_snapshot。",
         "parameters": {
             "type": "object",
             "properties": {
@@ -250,9 +322,28 @@ class EmpireStrategist:
         self.wiki = wiki or WikiSearcher()
         self.governor = governor or PlanetGovernor()
         self.llm_client = llm_client
-        self.doctrine = DoctrineState()
+        prefs = load_council_prefs()
+        self.doctrine = DoctrineState(
+            doctrine_text=prefs.get("doctrine_text") or DoctrineState().doctrine_text,
+            execution_mode=prefs.get("execution_mode") or "semi_auto",
+        )
+        self.playbooks_enabled: List[str] = list(
+            prefs.get("enabled_playbooks") if isinstance(prefs.get("enabled_playbooks"), list) else DEFAULT_ENABLED_PLAYBOOKS
+        )
+        self.ui_language: str = str(prefs.get("ui_language") or "zh-CN")
+        self.evolution = SelfEvolutionManager()
         self.pending_actions: Dict[str, PendingAction] = {}
         self.chat_history: List[Dict[str, str]] = []
+
+    def persist_prefs(self) -> None:
+        save_council_prefs(
+            {
+                "ui_language": self.ui_language,
+                "enabled_playbooks": list(self.playbooks_enabled),
+                "doctrine_text": self.doctrine.doctrine_text,
+                "execution_mode": self.doctrine.execution_mode,
+            }
+        )
 
     def _get_client(self) -> LLMClient:
         if self.llm_client is not None:
@@ -393,6 +484,42 @@ class EmpireStrategist:
         if name == "get_empire_overview":
             audit = getattr(self.bridge, "audit_log", [])
             return project_empire(state, eid, knowledge=self.knowledge, audit_log=audit), events_out
+
+        if name == "get_unity_traditions_and_relics":
+            emp_proj = project_empire(state, eid, knowledge=self.knowledge, audit_log=[])
+            return emp_proj.get("unity_progression", {}), events_out
+
+        if name == "inspect_console_code":
+            return (
+                inspect_console_code(
+                    str(args.get("path") or ""),
+                    start_line=int(args.get("start_line") or 1),
+                    end_line=int(args.get("end_line") or 160),
+                ),
+                events_out,
+            )
+
+        if name == "search_console_code":
+            return (
+                search_console_code(
+                    str(args.get("query") or ""),
+                    subdir=str(args.get("subdir") or "src"),
+                ),
+                events_out,
+            )
+
+        if name == "propose_self_evolution":
+            res = self.evolution.propose(
+                title=str(args.get("title") or "Console Evolution"),
+                diagnosis=str(args.get("diagnosis") or ""),
+                edits=list(args.get("edits") or []),
+                rationale=str(args.get("rationale") or ""),
+                pause_game=bool(args.get("pause_game", True)),
+                rebuild_target=str(args.get("rebuild_target") or "none"),
+                bridge=self.bridge,
+            )
+            events_out.append(res)
+            return res, events_out
 
         if name == "get_system_detail":
             return project_system(state, str(args.get("system_id") or "")), events_out
@@ -539,6 +666,12 @@ class EmpireStrategist:
                 f"｜局势：{len(player_emp.situations)} 条"
             )
 
+        playbook_block = compile_playbook_prompt(self.playbooks_enabled, self.ui_language)
+        lang_rule = (
+            "Respond clearly and concisely in English."
+            if self.ui_language.startswith("en")
+            else "用清晰简洁的中文向用户汇报依据、已执行操作、待确认操作和潜在风险。"
+        )
         system_prompt = (
             f"你是《群星》（Stellaris v4.6.2，macOS 原生注入桥）的最高帝国战略议会 AI。\n"
             f"实时游戏时钟：日期 {clock['date']}（tick {clock['tick']}）｜"
@@ -548,14 +681,16 @@ class EmpireStrategist:
             f"用户执政方针：{self.doctrine.doctrine_text}\n"
             f"当前托管执行模式：{self.doctrine.execution_mode}\n"
             f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}\n\n"
-            "执政铁律（100% 玩家视角与操作一致）：\n"
-            "1. 你看到的数据与用户界面完全一致（已启用严格战争迷雾防作弊掩码），绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
-            "2. 用户提到日程、议程、科研进度、局势、首次接触、待答复外交、建造队列、游戏快慢或暂停时，必须先调用 `get_live_clock_and_schedule`。\n"
-            "3. 需要暂停/继续/调速（1x–5x）或同步快照时，直接调用 `control_game_clock`（玩家原生指令）。\n"
-            "4. 在花费资源、开启法令、切换政策之前，必须先调用 `get_resource_and_trade_safety` 核查月结贸易协定承诺与本月未刷新支出，绝不弄断活跃贸易协定。\n"
-            "5. 所有操作只使用玩家合法的原生 UI 指令（不作弊、不绕过冷却/前置/花费）。若某指令被游戏规则拒绝，如实告知用户原因。\n"
-            "6. 遇到事件、异常或机制问题，主动调用 `lookup_event_script` 和/或 `search_stellaris_wiki` 查证后再推荐。\n"
-            "7. 用清晰简洁的中文向用户汇报依据、已执行操作、待确认操作和潜在风险。"
+            "执政铁律：\n"
+            "1. 严格遵守玩家可见视角，绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
+            "2. 提及日程、议程、科研进度、局势、首次接触、待答复外交、建造队列、游戏快慢或暂停时，先调用 `get_live_clock_and_schedule`。\n"
+            "3. 需要暂停/继续/调速（1x–5x）或同步快照时，直接调用 `control_game_clock`。\n"
+            "4. 花费资源、开启法令、切换政策前，先调用 `get_resource_and_trade_safety` 核查月结贸易协定承诺，绝不弄断活跃贸易协定。\n"
+            "5. 涉及凝聚力、传统树、飞升槽位、遗珍、领袖、派系或月度市场订单时，调用 `get_unity_traditions_and_relics`。\n"
+            "6. 所有游戏操作只使用玩家合法的原生 UI 指令；若启动台本身发现 bug 或缺失功能，可先调用 `inspect_console_code` / `search_console_code` 查明原因，再调用 `propose_self_evolution`（会暂停游戏并提交 diff 等待用户批准）。\n"
+            "7. 遇到事件或机制问题，主动调用 `lookup_event_script` 和/或 `search_stellaris_wiki` 查证。\n"
+            f"8. {lang_rule}"
+            + (f"\n\n{playbook_block}" if playbook_block else "")
         )
 
         messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -621,7 +756,7 @@ class EmpireStrategist:
         traces.append({"tool": "get_ai_empires_summary", "args": {"limit": 5}, "summary": f"已建交可见帝国 {len(ais)} 个"})
 
         lines = [
-            f"【离线参谋简报 · {emp.name} · {state.date}】（已启用战争迷雾防作弊掩码）",
+            f"【离线参谋简报 · {emp.name} · {state.date}】",
             "（提示：在右上角「LLM 设置」填入 DeepSeek / OpenAI / Gemini / 本地 Ollama，或通过「MCP 接入」给外部 Agent 控制。）",
             "",
             f"▸ 你的执政方针：{self.doctrine.doctrine_text}",
@@ -635,14 +770,14 @@ class EmpireStrategist:
             lines.append("▸ 🛡️ 资源安全：所有活跃贸易协定储备充足。")
 
         if ais:
-            lines.append("▸ 已建交电脑帝国（按情报等级脱敏）：")
+            lines.append("▸ 已建交电脑帝国：")
             for ai in ais[:4]:
                 pwr = f"军力 {ai['military_power']}" if ai["military_power"] is not None else f"相对军力 {ai['relative_military']}"
                 lines.append(
                     f"   - {ai['name']}（{ai['behavior']}，情报 {ai['intel']}）{pwr}，威胁度 {ai['threat_score']}"
                 )
         if emp.active_events:
-            lines.append(f"▸ 待关注线索（POI）：{len(emp.active_events)} 项（隐藏引擎事件计时器已屏蔽）")
+            lines.append(f"▸ 待关注线索（POI）：{len(emp.active_events)} 项")
 
         return "\n".join(lines)
 

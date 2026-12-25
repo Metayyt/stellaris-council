@@ -39,6 +39,7 @@ from .mcp_server import McpServer, StateStore
 from .models import Action, PlanetDirective
 from .native_bridge import NativeMacBridge
 from .pdx_launcher import launch_paradox_launcher
+from .playbooks import list_playbooks
 from .process_inspector import inspect_live_processes
 from .projection import (
     project_ai_empires,
@@ -118,6 +119,11 @@ class ConsoleApp:
             "system_count": len(state.systems),
             "trade_deal_count": len(state.trade_deals),
             "llm": load_llm_config().public_dict(),
+            "ui_lang": self.strategist.ui_language,
+            "enabled_playbooks_count": len(self.strategist.playbooks_enabled),
+            "pending_evolutions_count": sum(
+                1 for p in self.strategist.evolution.proposals.values() if p.status == "pending_approval"
+            ),
             "doctrine": self.strategist.doctrine.as_dict(),
             "pending_actions": [p.as_dict() for p in self.strategist.pending_actions.values()],
             "audit_count": len(self.bridge.audit_log),
@@ -222,6 +228,12 @@ def create_server(
                             "current": load_llm_config().public_dict(),
                         }
                     )
+                elif path == "/api/playbooks":
+                    self._send_json(list_playbooks(app.strategist.playbooks_enabled))
+                elif path == "/api/config/language":
+                    self._send_json({"ui_lang": app.strategist.ui_language, "supported": ["zh-CN", "en-US"]})
+                elif path == "/api/evolve/proposals":
+                    self._send_json({"proposals": app.strategist.evolution.list_proposals()})
                 elif path == "/api/map":
                     self._send_json(app.api_map())
                 elif path == "/api/system":
@@ -240,7 +252,7 @@ def create_server(
                     self._send_json(app.api_knowledge(kind, q))
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
-                elif path in ("/styles.css", "/app.js"):
+                elif path in ("/styles.css", "/app.js", "/i18n.js"):
                     self._serve_static(path.lstrip("/"))
                 else:
                     self._send_json({"error": "not found"}, status=404)
@@ -309,7 +321,38 @@ def create_server(
                         doc.managed_ai_empires = {
                             str(k): str(v) for k, v in body["managed_ai_empires"].items()
                         }
+                    app.strategist.persist_prefs()
                     self._send_json({"ok": True, "doctrine": doc.as_dict()})
+
+                elif path == "/api/playbooks":
+                    if isinstance(body.get("enabled_ids"), list):
+                        app.strategist.playbooks_enabled = [str(x) for x in body["enabled_ids"]]
+                        app.strategist.persist_prefs()
+                    self._send_json({"ok": True, **list_playbooks(app.strategist.playbooks_enabled)})
+
+                elif path == "/api/config/language":
+                    lang = str(body.get("ui_lang") or "zh-CN")
+                    if lang not in ("zh-CN", "en-US"):
+                        lang = "zh-CN"
+                    app.strategist.ui_language = lang
+                    app.strategist.persist_prefs()
+                    game_lang = "english" if lang == "en-US" else "simp_chinese"
+                    app.knowledge.set_language(game_lang)
+                    if hasattr(app.bridge, "set_language"):
+                        app.bridge.set_language(game_lang)
+                    self._send_json({"ok": True, "ui_lang": lang, "game_language": game_lang})
+
+                elif path == "/api/evolve/approve":
+                    pid = str(body.get("id") or "")
+                    self._send_json(app.strategist.evolution.approve(pid))
+
+                elif path == "/api/evolve/reject":
+                    pid = str(body.get("id") or "")
+                    self._send_json(app.strategist.evolution.reject(pid))
+
+                elif path == "/api/evolve/rollback":
+                    pid = str(body.get("id") or "")
+                    self._send_json(app.strategist.evolution.rollback(pid))
 
                 elif path == "/api/chat":
                     msg = str(body.get("message") or "").strip()

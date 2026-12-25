@@ -53,13 +53,42 @@ trademark of Paradox Interactive AB.
   Agenda** view (`council_agenda`, `situations`, `current_research`,
   `incoming_actions`, `build_queues`, `first_contacts`, `focus_cards`,
   `policy_cooldowns`, `trade_deal_schedule`).
-- **Native player-legal engine commands** (`CPauseGame`, `CSetPolicyCommand`,
-  `CResearchTechnologyCommand`, `CSetColonyTypeCommand`,
-  `CSetCouncilAgendaCommand`, `CFinishAgendaCommand`,
+- **Native player-legal engine commands** (33/33 dumped factories including
+  `CPauseGame`, `CSetPolicyCommand`, `CResearchTechnologyCommand`,
+  `CCancelResearchCommand`, `CToggleAutoResearchCommand`,
+  `CSetColonyTypeCommand`, `CSetCouncilAgendaCommand`, `CFinishAgendaCommand`,
   `CEarlyFinishAgendaCommand`, `CAddEdictCommand`, `CRemoveEdictCommand`,
-  `CCountryActivateTraditionCommand`, `CCountryActivateAscensionPerkCommand`)
-  with real `IsValid()` enforcement (`player_legal_only=True` refuses console
-  cheat fallbacks for the player empire).
+  `CCountryActivateTraditionCommand`, `CCountryActivateAscensionPerkCommand`,
+  `CActivateRelicCommand`, `CIncreasePlanetaryAscensionTierCommand`,
+  `CSetSituationApproachCommand`) with real localized `IsValid(&reason)`
+  refusal strings (`player_legal_only=True` refuses console cheat fallbacks
+  for the player empire).
+- **Accurate Edict eligibility, Active Research & Unity/Relics progression**
+  (`knowledge.py`, `projection.py`, `save_adapter.py`): splits active+eligible
+  edicts from locked edicts with unsatisfied reasons (trigger evaluation across
+  ethics, civics, origin, gestalt/nomad, tech prerequisites including `OR`,
+  traditions, strategic resources, and GalCom/modifier gates), shows currently
+  researching technologies alongside alternatives with Cancel/Auto-Research,
+  and surfaces Traditions, Ascension Perks, Relics, Planetary Ascension, Leaders
+  (with Paradox Chinese metadata cleanup), Factions, Monthly Market Orders, and
+  localized eligible Council Agendas.
+- **Galaxy Map orientation fix & Region Lasso** (`ui/app.js`): defaults to
+  Stellaris's true in-game 2D projection (`+X = West`, `+Y = South` ->
+  `flipX=true, flipY=false`) with persistent Flip X/Y, Rotate 90°, and Reset
+  controls, plus a **Select Region (`框选星域`)** lasso tool to pass target
+  star clusters directly to the LLM.
+- **16 toggleable bilingual Community Strategy Playbooks** (`playbooks.py`):
+  curated Stellaris 4.x gameplay modules across 6 categories injected straight
+  into the LLM system prompt & Governing Doctrine.
+- **Controlled Self-Evolution Console** (`self_evolve.py`): repo-sandboxed
+  code inspection/search, optional live game pause, unified-diff patch
+  proposals, explicit human approval gate, automatic backup + `py_compile` +
+  `unittest` verification with **auto-rollback on failure**, and 1-click manual
+  rollback.
+- **Bilingual UI (`zh-CN` / `en-US`)** (`ui/i18n.js`): extensible language
+  registry synced with voice recognition locale, game localisation, playbooks,
+  and LLM response language, with clean Fog-of-War copy free of spoiler
+  parentheticals.
 - **Native macOS Desktop App** (`Stellaris Council.app`, built via `make app`
   or `stellaris-council build-app`) with Daylight Chancellery UI, **native
   macOS `SFSpeechRecognizer` voice input** (`AVAudioEngine`, preferring
@@ -156,6 +185,8 @@ src/stellaris_council/
   governor.py          deterministic planet/colony rules
   economy_guard.py     monthly-tick trade-deal safety guard
   fog_of_war.py        strict Fog-of-War & Intel anti-cheat filter
+  playbooks.py         16 toggleable bilingual Stellaris 4.x strategy playbooks
+  self_evolve.py       sandboxed diff-preview self-evolution with auto-rollback
   galaxy.py            hyperlane map, chokepoints & AI empire profiler
   knowledge.py         local Clausewitz script indexer + Paradox Wiki search
   council.py           the turn loop

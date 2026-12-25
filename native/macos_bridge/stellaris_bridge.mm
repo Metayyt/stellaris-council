@@ -605,6 +605,7 @@ static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, co
         { "colony_type_0x28", sc::sdk::glob::kColonyTypeDBPtr, 0x28 },
         { "tradition_0x20", sc::sdk::glob::kTraditionDBPtr, 0x20 },
         { "asc_perk_0x20", sc::sdk::glob::kAscPerkDBPtr, 0x20 },
+        { "decision_0x20", sc::sdk::glob::kDecisionDBPtr, 0x20 },
     };
     for (const auto& df : db_fields) {
         std::string key = JsonGetString(fields_obj, df.json_key, "");
@@ -642,10 +643,35 @@ static std::string PostNativeCommandOnMainThread(const std::string& cmd_name, co
     bool force = JsonGetBool(params_json, "force", false);
     if (!force) {
         auto fn_is_valid = reinterpret_cast<FnCmdIsValid>(vt[9]);
-        if (!fn_is_valid(cmd, nullptr)) {
+        PdxString40 reason{};
+        fn_str_init(&reason, "");
+        bool valid = fn_is_valid(cmd, &reason);
+        std::string raw_reason = ReadLibcppString(reason.data);
+        if (static_cast<int8_t>(reason.data[23]) < 0) {
+            void* hp = *reinterpret_cast<void**>(reason.data);
+            size_t cap = *reinterpret_cast<uint64_t*>(reason.data + 16) & 0x7FFFFFFFFFFFFFFFULL;
+            if (hp) fn_str_free(reason.data + 0x18, hp, cap);
+        }
+        if (!valid) {
             auto fn_dtor = reinterpret_cast<FnCmdDtorDel>(vt[1]);
             fn_dtor(cmd);
-            return "{\"accepted\":false,\"reason\":\"IsValid returned false (check costs, cooldowns, or prerequisites)\"}";
+            // Strip Clausewitz §X formatting codes for clean UI/LLM text
+            std::string clean;
+            for (size_t i = 0; i < raw_reason.size(); ++i) {
+                if (raw_reason[i] == '\xC2' && i + 2 < raw_reason.size() && static_cast<unsigned char>(raw_reason[i + 1]) == 0xA7) {
+                    i += 2;
+                    continue;
+                }
+                if (raw_reason[i] == '\x11' && i + 1 < raw_reason.size()) {
+                    i += 1;
+                    continue;
+                }
+                clean.push_back(raw_reason[i]);
+            }
+            if (clean.empty()) {
+                clean = "IsValid returned false (check costs, cooldowns, or prerequisites)";
+            }
+            return "{\"accepted\":false,\"reason\":\"" + JsonEscape(clean) + "\"}";
         }
     }
 

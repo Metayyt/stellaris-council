@@ -87,6 +87,35 @@ inline bool is_wanted_country_subkey(std::string_view key) {
         "next_election",
         "focus",
         "incoming_actions",
+        "tradition_categories",
+        "relics",
+        "owned_leaders",
+        "ruler",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_leader_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "name",
+        "class",
+        "leader_class",
+        "tier",
+        "level",
+        "country",
+        "traits",
+        "age",
+    };
+    return kKeep.find(key) != kKeep.end();
+}
+
+inline bool is_wanted_faction_subkey(std::string_view key) {
+    static const std::unordered_set<std::string_view> kKeep = {
+        "country",
+        "type",
+        "name",
+        "support_percent",
+        "faction_approval",
     };
     return kKeep.find(key) != kKeep.end();
 }
@@ -290,6 +319,14 @@ struct Parser {
                     skip_value();
                     continue;
                 }
+                if (depth_mode == 9 && !is_wanted_leader_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
+                if (depth_mode == 11 && !is_wanted_faction_subkey(key)) {
+                    skip_value();
+                    continue;
+                }
                 if (!first) out.push_back(',');
                 first = false;
                 out.push_back('[');
@@ -302,6 +339,8 @@ struct Parser {
                     else if (depth_mode == 3 && key == "planet") next_mode = 4;
                     else if (depth_mode == 4) next_mode = 5;
                     else if (depth_mode == 6 && key == "queue_mgr") next_mode = 7;
+                    else if (depth_mode == 8) next_mode = 9;
+                    else if (depth_mode == 10) next_mode = 11;
                     if (!parse_block_contents(next_mode)) return false;
                 } else if (read_token(val, is_str)) {
                     append_json_escaped(out, val);
@@ -357,6 +396,8 @@ struct Parser {
                 if (key == "country") mode = 1;
                 else if (key == "planets") mode = 3;
                 else if (key == "construction") mode = 6;
+                else if (key == "leaders") mode = 8;
+                else if (key == "pop_factions") mode = 10;
                 if (!parse_block_contents(mode)) return false;
             } else if (read_token(val, is_str)) {
                 append_json_escaped(out, val);

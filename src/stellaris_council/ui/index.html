@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Stellaris Council — 帝国议会与 Paradox 启动台</title>
+  <title>Stellaris Council</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -12,27 +12,30 @@
       <div class="astrolabe-mark" aria-hidden="true"></div>
       <div>
         <div class="brand-title">Stellaris Council</div>
-        <div class="brand-sub">macOS 原生注入与战略议会台</div>
+        <div class="brand-sub" data-i18n="brand_sub">macOS 原生注入与战略议会台</div>
       </div>
     </div>
 
     <div class="telemetry-strip">
       <span id="bridgeBadge" class="badge badge-warn">检测进程中…</span>
-      <span id="fogBadge" class="badge badge-fog">战争迷雾防作弊</span>
-      <span id="llmBadge" class="badge badge-neutral" style="cursor:pointer;" title="点击配置 LLM">未配置 LLM</span>
-      <span id="dateBadge" class="badge badge-neutral">日期 --</span>
+      <span id="llmBadge" class="badge badge-neutral" style="cursor:pointer;" title="LLM">未配置 LLM</span>
+      <span id="dateBadge" class="badge badge-neutral">--</span>
       <label class="empire-picker">
-        <span>目标</span>
+        <span data-i18n="target">目标</span>
         <select id="targetEmpire"></select>
       </label>
     </div>
 
     <div class="top-actions">
-      <button id="btnOpenLauncher" class="btn btn-primary">打开 Paradox 启动器</button>
+      <select id="langSelect" class="btn btn-sm" title="Language / 语言">
+        <option value="zh-CN">中文</option>
+        <option value="en-US">English</option>
+      </select>
+      <button id="btnOpenLauncher" class="btn btn-primary" data-i18n="open_launcher">打开 Paradox 启动器</button>
       <div class="clock-group">
-        <button id="btnPause" class="btn btn-sm">暂停</button>
-        <button id="btnResume" class="btn btn-sm">继续</button>
-        <select id="speedSelect" class="btn btn-sm" title="游戏速度">
+        <button id="btnPause" class="btn btn-sm" data-i18n="pause">暂停</button>
+        <button id="btnResume" class="btn btn-sm" data-i18n="resume">继续</button>
+        <select id="speedSelect" class="btn btn-sm" title="Speed">
           <option value="0">1x</option>
           <option value="1">2x</option>
           <option value="2" selected>3x</option>
@@ -40,9 +43,9 @@
           <option value="4">5x</option>
         </select>
       </div>
-      <button id="btnSync" class="btn btn-sm">同步快照</button>
-      <button id="btnMcpModal" class="btn btn-sm">MCP 接入</button>
-      <button id="btnLlmSettings" class="btn btn-sm">LLM 设置</button>
+      <button id="btnSync" class="btn btn-sm" data-i18n="sync_snapshot">同步快照</button>
+      <button id="btnMcpModal" class="btn btn-sm" data-i18n="mcp_setup">MCP 接入</button>
+      <button id="btnLlmSettings" class="btn btn-sm" data-i18n="llm_settings">LLM 设置</button>
     </div>
   </header>
 
@@ -51,28 +54,30 @@
   <main class="workspace">
     <section class="center-pane">
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="launcher">启动器与进程诊断</button>
-        <button class="tab" data-tab="schedule">议程与日程</button>
-        <button class="tab" data-tab="map">已知星图</button>
-        <button class="tab" data-tab="economy">经济与贸易防断</button>
-        <button class="tab" data-tab="governance">政策・法令・科技・星球</button>
-        <button class="tab" data-tab="events">线索与百科推演</button>
-        <button class="tab" data-tab="ai">已建交帝国情报</button>
+        <button class="tab active" data-tab="launcher" data-i18n="tab_launcher">启动与诊断</button>
+        <button class="tab" data-tab="schedule" data-i18n="tab_schedule">议程与日程</button>
+        <button class="tab" data-tab="map" data-i18n="tab_map">已知星图</button>
+        <button class="tab" data-tab="economy" data-i18n="tab_economy">经济与贸易</button>
+        <button class="tab" data-tab="governance" data-i18n="tab_governance">内政・传统・法令</button>
+        <button class="tab" data-tab="events" data-i18n="tab_events">线索与百科</button>
+        <button class="tab" data-tab="ai" data-i18n="tab_ai">外交情报</button>
+        <button class="tab" data-tab="playbooks" data-i18n="tab_playbooks">策略技巧库</button>
+        <button class="tab" data-tab="evolve"><span data-i18n="tab_evolve">自我进化</span> <span id="evolveCountBadge" class="tab-pill hidden">0</span></button>
       </nav>
 
       <!-- Launcher & Live Process Diagnostics Tab -->
       <div id="tab-launcher" class="tab-panel active">
-        <div class="voice-bar" data-scope="launcher" data-placeholder="用语音或文字指导启动器/诊断（例如：检查当前游戏有没有注入成功）…"></div>
+        <div class="voice-bar" data-scope="launcher" data-placeholder="用语音或文字指导启动器/诊断…"></div>
         <div class="launcher-hero">
           <div>
             <h2>Paradox 启动器控制端</h2>
             <p class="muted">
-              通过官方 Paradox 启动器的 <code>--pdxlGameDir</code> 参数挂载独立配置目录：完整保留你的 Mod、播放集、DLC 与 Paradox 账号，点击「开始/继续游戏」时自动注入 <code>libstellaris_bridge.dylib</code> 与多线程插件，不改动游戏本体。
+              通过官方 Paradox 启动器的 <code>--pdxlGameDir</code> 参数挂载独立配置目录：完整保留 Mod、播放集、DLC 与 Paradox 账号，点击「开始/继续游戏」时自动注入 <code>libstellaris_bridge.dylib</code> 与多线程插件，不改动游戏本体。
             </p>
             <div class="hero-buttons">
-              <button id="btnHeroOpenLauncher" class="btn btn-primary">打开 Paradox 启动器（自动挂载注入）</button>
+              <button id="btnHeroOpenLauncher" class="btn btn-primary" data-i18n="open_launcher">打开 Paradox 启动器</button>
               <button id="btnRefreshProcess" class="btn">刷新进程诊断</button>
-              <button id="btnHeroMcp" class="btn">查看 MCP 接入配置</button>
+              <button id="btnHeroMcp" class="btn" data-i18n="mcp_setup">MCP 接入</button>
             </div>
           </div>
           <div id="heroStatusCard" class="hero-status"></div>
@@ -101,19 +106,19 @@
         </div>
       </div>
 
-      <!-- Unified Schedule & Council Agenda Tab (1:1 parity with LLM & MCP) -->
+      <!-- Unified Schedule & Council Agenda Tab -->
       <div id="tab-schedule" class="tab-panel">
-        <div class="voice-bar" data-scope="schedule" data-placeholder="语音或文字指导议程/日程/游戏速率（例如：暂停游戏，评估当前议程进度和快过期的外交提议）…"></div>
+        <div class="voice-bar" data-scope="schedule" data-placeholder="语音或文字指导议程/日程/游戏速率…"></div>
 
         <div id="scheduleClockBanner" class="clock-banner card">
           <div class="clock-banner-info">
             <span id="schedClockState" class="badge badge-neutral">--</span>
-            <span id="schedClockDate" class="clock-date">日期 --</span>
-            <span id="schedClockSpeed" class="muted">速率 --</span>
+            <span id="schedClockDate" class="clock-date">--</span>
+            <span id="schedClockSpeed" class="muted">--</span>
           </div>
           <div class="clock-banner-actions">
-            <button class="btn btn-xs" id="btnSchedPause">暂停</button>
-            <button class="btn btn-xs btn-primary" id="btnSchedResume">继续</button>
+            <button class="btn btn-xs" id="btnSchedPause" data-i18n="pause">暂停</button>
+            <button class="btn btn-xs btn-primary" id="btnSchedResume" data-i18n="resume">继续</button>
             <button class="btn btn-xs" data-speed="0">1x</button>
             <button class="btn btn-xs" data-speed="1">2x</button>
             <button class="btn btn-xs" data-speed="2">3x</button>
@@ -125,13 +130,17 @@
         <div class="card-row">
           <div class="card">
             <div class="row-between">
-              <h3>内阁议程（Council Agenda）</h3>
-              <div style="display:flex;gap:6px;">
-                <button class="btn btn-xs btn-primary" id="btnFinishAgenda">完成议程</button>
-                <button class="btn btn-xs" id="btnEarlyFinishAgenda">提前结束</button>
+              <h3>内阁议程 (Council Agenda)</h3>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-xs btn-primary" id="btnFinishAgenda" data-i18n="btn_finish_agenda">完成议程</button>
+                <button class="btn btn-xs" id="btnEarlyFinishAgenda" data-i18n="btn_early_finish_agenda">提前结束</button>
               </div>
             </div>
             <div id="schedAgendaBody" class="muted">读取中…</div>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <select id="agendaSelect" style="flex:1;border:1px solid var(--border-strong);border-radius:6px;padding:4px;font-size:12px;"></select>
+              <button class="btn btn-xs btn-primary" id="btnLaunchAgenda" data-i18n="btn_launch_agenda">启动所选议程</button>
+            </div>
           </div>
           <div class="card">
             <h3>当前科研进度</h3>
@@ -141,14 +150,14 @@
 
         <div class="card-row">
           <div class="card">
-            <h3>待答复外交提议（含截止日期）</h3>
+            <h3>待答复外交提议</h3>
             <table class="data-table" id="schedIncomingTable">
               <thead><tr><th>提议类型</th><th>发起帝国</th><th>截止日期</th><th>状态</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
           <div class="card">
-            <h3>进行中的局势（Situations）</h3>
+            <h3>进行中的局势 (Situations)</h3>
             <div id="schedSituationsBody" class="muted">暂无局势。</div>
           </div>
         </div>
@@ -162,7 +171,7 @@
             </table>
           </div>
           <div class="card">
-            <h3>首次接触倒计时（无身份剧透）</h3>
+            <h3>首次接触倒计时</h3>
             <table class="data-table" id="schedFirstContactTable">
               <thead><tr><th>代号</th><th>阶段</th><th>线索</th><th>剩余天数</th></tr></thead>
               <tbody></tbody>
@@ -172,7 +181,7 @@
 
         <div class="card-row">
           <div class="card">
-            <h3>帝国焦点任务（Focus Cards）</h3>
+            <h3>帝国焦点任务 (Focus Cards)</h3>
             <div id="schedFocusBody" class="muted">暂无激活焦点。</div>
           </div>
           <div class="card">
@@ -185,17 +194,24 @@
 
       <!-- Galaxy Map Tab (Prussian Astronomical Indigo Canvas ONLY) -->
       <div id="tab-map" class="tab-panel tab-map">
-        <div class="voice-bar voice-bar-flush" data-scope="map" data-placeholder="语音或文字指导星图扩张/咽喉防线（例如：找出西北边境最关键的咽喉星系）…"></div>
+        <div class="voice-bar voice-bar-flush" data-scope="map" data-placeholder="语音或文字指导星图扩张/咽喉防线（可先框选星域再发指令）…"></div>
         <div class="map-toolbar">
           <span id="mapSummary">加载星图中…</span>
-          <div class="map-legend">
-            <span class="dot dot-player"></span> 本国
-            <span class="dot dot-ai"></span> 已建交帝国
-            <span class="dot dot-fringe"></span> 未探索边缘
-            <span class="dot dot-choke"></span> 已知咽喉
-            <span class="dot dot-neutral"></span> 已探索无主
+          <div class="map-controls">
+            <button id="btnMapPan" class="btn btn-xs btn-primary" data-i18n="map_mode_pan">拖动平移</button>
+            <button id="btnMapSelect" class="btn btn-xs" data-i18n="map_mode_select">框选星域</button>
+            <button id="btnFlipX" class="btn btn-xs" data-i18n="map_flip_x">翻转 X</button>
+            <button id="btnFlipY" class="btn btn-xs" data-i18n="map_flip_y">翻转 Y</button>
+            <button id="btnRotateMap" class="btn btn-xs" data-i18n="map_rotate">旋转 90°</button>
+            <button id="btnResetMap" class="btn btn-xs" data-i18n="map_reset">默认朝向</button>
           </div>
-          <button id="btnResetMap" class="btn btn-xs">重置视角</button>
+        </div>
+        <div id="regionBar" class="region-bar hidden">
+          <span id="regionSummary"></span>
+          <div style="display:flex;gap:6px;">
+            <button id="btnFocusRegion" class="btn btn-xs btn-primary" data-i18n="region_focus_btn">让 AI 重点处理此星域</button>
+            <button id="btnClearRegion" class="btn btn-xs" data-i18n="region_clear_btn">清除框选</button>
+          </div>
         </div>
         <div class="map-wrap">
           <canvas id="galaxyCanvas"></canvas>
@@ -212,7 +228,7 @@
 
       <!-- Economy & Trade Guard Tab -->
       <div id="tab-economy" class="tab-panel">
-        <div class="voice-bar" data-scope="economy" data-placeholder="语音或文字指导经济与贸易护栏（例如：哪些资源快见底，会不会弄断贸易协定）…"></div>
+        <div class="voice-bar" data-scope="economy" data-placeholder="语音或文字指导经济、市场月单与贸易护栏…"></div>
         <div class="panel-stack">
           <div class="card">
             <h3>月度贸易协定防断护栏</h3>
@@ -220,6 +236,13 @@
             <div id="tradeAlerts"></div>
             <table class="data-table" id="tradeDealsTable">
               <thead><tr><th>ID</th><th>对方帝国</th><th>我方月支出</th><th>我方月收入</th><th>签订日期</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3 data-i18n="sec_market_orders">月度市场订单</h3>
+            <table class="data-table" id="marketTradesTable">
+              <thead><tr><th>ID</th><th>方向</th><th>资源</th><th>数量/月</th><th>限价</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -233,33 +256,51 @@
         </div>
       </div>
 
-      <!-- Governance Tab -->
+      <!-- Governance, Unity, Traditions, Ascension, Relics, Tech, Edicts & Policies Tab -->
       <div id="tab-governance" class="tab-panel">
-        <div class="voice-bar" data-scope="governance" data-placeholder="语音或文字指导政策/法令/科技/殖民地（例如：把科研放在第一位，检查哪些法令可以安全开启）…"></div>
+        <div class="voice-bar" data-scope="governance" data-placeholder="语音或文字指导政策/法令/科技/传统/飞升/遗珍…"></div>
+
         <div class="sub-section">
-          <h3>殖民地与确定性总督</h3>
+          <h3 data-i18n="sec_colonies">殖民地与确定性总督</h3>
           <div id="planetsGrid" class="cards-grid"></div>
         </div>
+
         <div class="sub-section">
-          <h3>备选科技</h3>
+          <div class="row-between">
+            <h3 data-i18n="sec_research">正在研究与备选科技</h3>
+            <button id="btnAutoResearch" class="btn btn-xs" data-i18n="btn_auto_research">切换自动研究</button>
+          </div>
           <div id="techGrid" class="tech-columns"></div>
         </div>
+
         <div class="sub-section">
-          <h3>法令 (Edicts)</h3>
-          <div id="edictsGrid" class="edicts-grid"></div>
+          <h3 data-i18n="sec_unity">凝聚力・传统・飞升・遗珍</h3>
+          <div id="unitySection" class="panel-stack"></div>
         </div>
+
         <div class="sub-section">
-          <h3>政策 (Policies)</h3>
+          <div class="row-between">
+            <h3 data-i18n="sec_edicts">法令 (Edicts)</h3>
+            <span id="edictsCountLabel" class="muted"></span>
+          </div>
+          <div id="edictsGrid" class="edicts-grid"></div>
+          <details class="locked-details" id="lockedEdictsDetails">
+            <summary id="lockedEdictsSummary" data-i18n="sec_locked_edicts">暂不可用法令（点击查看未满足条件）</summary>
+            <div id="lockedEdictsGrid" class="edicts-grid" style="margin-top:8px;"></div>
+          </details>
+        </div>
+
+        <div class="sub-section">
+          <h3 data-i18n="sec_policies">政策 (Policies)</h3>
           <div id="policiesGrid" class="policies-grid"></div>
         </div>
       </div>
 
       <!-- Events & Wiki Tab -->
       <div id="tab-events" class="tab-panel">
-        <div class="voice-bar" data-scope="events" data-placeholder="语音或文字查事件/百科并让 AI 权衡利弊（例如：查一下 Rubricator 最优路线）…"></div>
+        <div class="voice-bar" data-scope="events" data-placeholder="语音或文字查事件/百科并让 AI 权衡利弊…"></div>
         <div class="card">
           <h3>事件脚本与在线 Stellaris Wiki 查证</h3>
-          <p class="muted">隐藏的未来引擎定时事件已被屏蔽，只显示你实际可见的线索与可查询的百科机制。</p>
           <div class="search-row">
             <select id="kbKind">
               <option value="event">本地事件脚本 (ID)</option>
@@ -280,10 +321,9 @@
 
       <!-- AI Empires Tab -->
       <div id="tab-ai" class="tab-panel">
-        <div class="voice-bar" data-scope="ai" data-placeholder="语音或文字指导外交与情报（例如：谁对我们威胁最大，是否需要加强备战）…"></div>
+        <div class="voice-bar" data-scope="ai" data-placeholder="语音或文字指导外交与情报…"></div>
         <div class="card">
           <h3>已建交电脑帝国情报</h3>
-          <p class="muted">未建交帝国已完全隐藏；已建交帝国按真实情报等级（intel）展示相对实力与政体信息，低于 90 不泄露精确数值。</p>
           <table class="data-table" id="aiTable">
             <thead>
               <tr><th>ID</th><th>帝国名称</th><th>情报</th><th>行为倾向</th><th>军力</th><th>经济</th><th>科技</th><th>边界跳数</th><th>威胁</th><th>操作</th></tr>
@@ -292,28 +332,61 @@
           </table>
         </div>
       </div>
+
+      <!-- Community Strategy Playbooks Tab -->
+      <div id="tab-playbooks" class="tab-panel">
+        <div class="voice-bar" data-scope="playbooks" data-placeholder="语音或文字告诉 AI 你偏好的流派与玩法技巧…"></div>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3 data-i18n="sec_playbooks">社区策略技巧库</h3>
+              <p class="muted" data-i18n="sec_playbooks_desc">勾选后即时注入 LLM 系统提示词与执政方针，可按精兵/铺张/战狂/外交等流派自由组合。</p>
+            </div>
+            <button id="btnSavePlaybooks" class="btn btn-primary" data-i18n="save_playbooks">保存并注入 LLM</button>
+          </div>
+          <div id="playbooksContainer" class="panel-stack"></div>
+        </div>
+      </div>
+
+      <!-- Self-Evolution Tab -->
+      <div id="tab-evolve" class="tab-panel">
+        <div class="voice-bar" data-scope="evolve" data-placeholder="描述你想让 AI 修复或新增的启动台功能…"></div>
+        <div class="card">
+          <div class="row-between">
+            <div>
+              <h3 data-i18n="sec_evolve">启动台自我进化台</h3>
+              <p class="muted" data-i18n="sec_evolve_desc">当 LLM 发现启动台存在 bug 或缺少功能时，会先暂停游戏并生成带 unified diff 的修改提议。所有修改必须由你点击批准后才会写入，并自动备份与跑单测，失败自动回滚。</p>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="btnAskEvolve" class="btn btn-primary" data-i18n="btn_ask_evolve">让 AI 自检当前启动台</button>
+              <button id="btnRefreshEvolve" class="btn">刷新</button>
+            </div>
+          </div>
+          <div id="evolveProposalsList" class="panel-stack" style="margin-top:10px;"></div>
+        </div>
+      </div>
     </section>
 
     <aside class="right-pane">
       <div class="doctrine-box">
         <div class="row-between">
-          <h3>执政方针</h3>
+          <h3 data-i18n="doctrine_title">执政方针</h3>
           <div style="display:flex;gap:4px;align-items:center;">
-            <button class="mic-btn mic-btn-sm" id="btnMicDoctrine" title="语音口述执政方针">🎤</button>
+            <button class="mic-btn mic-btn-sm" id="btnMicDoctrine" title="Voice">🎤</button>
             <select id="executionMode">
-              <option value="advise">仅建议（手动确认）</option>
-              <option value="semi_auto">半自动护栏（推荐）</option>
-              <option value="full_auto">全自动托管（过护栏）</option>
+              <option value="advise" data-i18n="mode_advise">仅建议（手动确认）</option>
+              <option value="semi_auto" data-i18n="mode_semi">半自动护栏（推荐）</option>
+              <option value="full_auto" data-i18n="mode_full">全自动托管（过护栏）</option>
             </select>
           </div>
         </div>
-        <textarea id="doctrineText" rows="3" placeholder="告诉 LLM 你的执政方针、外交风格与胜利路线…"></textarea>
-        <button id="btnSaveDoctrine" class="btn btn-sm btn-primary" style="width:100%;">保存执政方针</button>
+        <textarea id="doctrineText" rows="3" data-i18n-placeholder="doctrine_placeholder" placeholder="告诉 LLM 你的执政方针、外交风格与胜利路线…"></textarea>
+        <button id="btnSaveDoctrine" class="btn btn-sm btn-primary" style="width:100%;" data-i18n="save_doctrine">保存执政方针</button>
       </div>
 
       <div class="pending-box" id="pendingBox">
         <div class="row-between">
-          <h4>待确认操作</h4>
+          <h4 data-i18n="pending_title">待确认操作</h4>
           <span id="pendingCount" class="badge badge-warn">0</span>
         </div>
         <div id="pendingList"></div>
@@ -322,16 +395,17 @@
       <div class="chat-box">
         <div class="chat-messages" id="chatMessages"></div>
         <div class="quick-chips">
-          <button class="chip" data-q="查看当前日程、内阁议程、科研和快过期的外交提议">日程与议程</button>
-          <button class="chip" data-q="基于当前已知星图与已建交帝国分析局势与咽喉">已知局势</button>
-          <button class="chip" data-q="检查资源库存与贸易协定安全，给出不弄断贸易协定的建议">贸易防断</button>
-          <button class="chip" data-q="先暂停游戏，再按执政方针规划当前殖民地和科研">暂停并规划</button>
+          <button class="chip" data-q="查看当前日程、内阁议程、科研和快过期的外交提议" data-i18n="chip_schedule">日程与议程</button>
+          <button class="chip" data-q="基于当前已知星图与已建交帝国分析局势与咽喉" data-i18n="chip_map">已知局势</button>
+          <button class="chip" data-q="检查资源库存、月度市场订单与贸易协定安全" data-i18n="chip_trade">贸易防断</button>
+          <button class="chip" data-q="查看当前凝聚力传统树、飞升槽位、可选飞升和遗珍" data-i18n="chip_unity">传统与飞升</button>
+          <button class="chip" data-q="先暂停游戏，再按执政方针规划当前殖民地和科研" data-i18n="chip_pause_plan">暂停并规划</button>
         </div>
         <div class="chat-input-row">
-          <button class="mic-btn" id="btnMicChat" title="语音输入指令">🎤</button>
-          <button class="btn btn-xs" id="btnVoiceLang" title="切换语音识别语言">中文</button>
-          <textarea id="chatInput" rows="2" placeholder="向帝国战略议会下达指令，或询问局势…"></textarea>
-          <button id="btnSendChat" class="btn btn-primary">发送</button>
+          <button class="mic-btn" id="btnMicChat" title="Voice">🎤</button>
+          <button class="btn btn-xs" id="btnVoiceLang" title="Voice language">中文</button>
+          <textarea id="chatInput" rows="2" data-i18n-placeholder="chat_placeholder" placeholder="向帝国战略议会下达指令，或询问局势…"></textarea>
+          <button id="btnSendChat" class="btn btn-primary" data-i18n="send">发送</button>
         </div>
       </div>
     </aside>
@@ -341,14 +415,14 @@
   <div id="mcpModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <h3>MCP 外部 Agent 接入配置</h3>
-      <p class="muted">可直连 Cursor、Codex、Gemini CLI、Windsurf 或任意支持 MCP 的智能体。默认启用战争迷雾防作弊掩码、1:1 日程视图与玩家合法原生指令。</p>
-      <div class="modal-label">实时 HTTP MCP 端点（本应用打开期间可用）</div>
+      <p class="muted">可直连 Cursor、Codex、Gemini CLI、Windsurf 或任意支持 MCP 的智能体。</p>
+      <div class="modal-label">HTTP MCP Endpoint</div>
       <pre id="mcpHttpUrl" class="code-box"></pre>
-      <div class="modal-label">stdio 配置（推荐，支持完整读写操控）</div>
+      <div class="modal-label">stdio Config</div>
       <pre id="mcpStdioConfig" class="code-box"></pre>
       <div class="modal-actions">
-        <button id="btnCopyMcp" class="btn">复制 stdio 配置</button>
-        <button id="btnCloseMcp" class="btn btn-primary">关闭</button>
+        <button id="btnCopyMcp" class="btn" data-i18n="copy_stdio">复制 stdio 配置</button>
+        <button id="btnCloseMcp" class="btn btn-primary" data-i18n="close">关闭</button>
       </div>
     </div>
   </div>
@@ -356,41 +430,37 @@
   <!-- Native LLM Settings Modal -->
   <div id="llmModal" class="modal hidden">
     <div class="modal-card modal-wide">
-      <h3>LLM 原生绑定设置</h3>
-      <p class="muted">选择服务商 → 填入 API Key → 点击「测试连通性」验证即可使用。各服务商 Key 会单独记忆在本地 <code>0600</code> 权限配置文件中。</p>
-
+      <h3 data-i18n="llm_modal_title">LLM 原生绑定设置</h3>
+      <p class="muted">选择服务商 → 填入 API Key → 点击「测试连通性」验证即可使用。</p>
       <div id="llmPresetGrid" class="preset-grid"></div>
-
       <div class="llm-form-grid">
         <label>Base URL
           <input id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" />
         </label>
-        <label>Model（可手填或点击刷新下拉选择）
+        <label>Model
           <div style="display:flex;gap:6px;">
             <input id="llmModel" list="llmModelList" placeholder="deepseek-chat" style="flex:1;" />
             <datalist id="llmModelList"></datalist>
-            <button id="btnRefreshModels" class="btn btn-sm" type="button">刷新模型</button>
+            <button id="btnRefreshModels" class="btn btn-sm" type="button" data-i18n="refresh_models">刷新模型</button>
           </div>
         </label>
       </div>
-
-      <label>API Key（留空保持该服务商已存 Key；本地 Ollama 无需填写）
+      <label>API Key
         <input id="llmApiKey" type="password" placeholder="sk-..." />
       </label>
-
       <div id="llmKeyStatus" class="muted"></div>
       <div id="llmTestResult" class="test-result hidden"></div>
-
       <div class="modal-actions" style="justify-content:space-between;">
-        <button id="btnTestLlm" class="btn" type="button">测试连通性</button>
+        <button id="btnTestLlm" class="btn" type="button" data-i18n="llm_test_btn">测试连通性</button>
         <div style="display:flex;gap:8px;">
-          <button id="btnCloseLlm" class="btn" type="button">取消</button>
-          <button id="btnSaveLlm" class="btn btn-primary" type="button">保存并测试</button>
+          <button id="btnCloseLlm" class="btn" type="button" data-i18n="cancel">取消</button>
+          <button id="btnSaveLlm" class="btn btn-primary" type="button" data-i18n="llm_save_test_btn">保存并测试</button>
         </div>
       </div>
     </div>
   </div>
 
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

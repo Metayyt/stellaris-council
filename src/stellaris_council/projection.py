@@ -13,7 +13,13 @@ from typing import Any, Dict, List, Optional
 
 from .fog_of_war import apply_fog_of_war
 from .galaxy import analyze_ai_empires, galaxy_summary
-from .knowledge import LocalGameKnowledge
+from .knowledge import (
+    LocalGameKnowledge,
+    evaluate_agenda_eligibility,
+    evaluate_ascension_perk_eligibility,
+    evaluate_edict_eligibility,
+    evaluate_tradition_tree_eligibility,
+)
 from .models import GameState
 
 SPEED_LABELS = {
@@ -55,7 +61,7 @@ def project_schedule_and_agenda(
     if emp is None:
         return {
             "empire_id": eid,
-            "error": f"帝国 #{eid} 尚未建交或不在当前情报范围内（战争迷雾已屏蔽）",
+            "error": f"帝国 #{eid} 尚未建交或不在当前情报范围内",
             "clock": clock,
         }
 
@@ -149,12 +155,27 @@ def project_schedule_and_agenda(
         for pkey, dt in sorted((emp.policy_cooldowns or {}).items())
     ]
 
+    # Eligible council agendas (excluding cooldowns and mismatched authorities)
+    eligible_agendas: List[Dict[str, Any]] = []
+    if is_player:
+        for ag_k, ag_m in sorted(agenda_catalog.items()):
+            ok_ag, _rs = evaluate_agenda_eligibility(ag_m, emp)
+            if ok_ag:
+                eligible_agendas.append(
+                    {
+                        "key": ag_k,
+                        "label": ag_m.get("label", ag_k),
+                        "agenda_cost": ag_m.get("agenda_cost", ""),
+                    }
+                )
+
     return {
         "empire_id": emp.id,
         "empire_name": emp.name,
         "is_player": is_player,
         "clock": clock,
         "council_agenda": council_out if is_player else {},
+        "eligible_agendas": eligible_agendas,
         "situations": list(emp.situations) if is_player else [],
         "current_research": research_out if is_player else [],
         "incoming_actions": incoming_out if is_player else [],
@@ -163,6 +184,7 @@ def project_schedule_and_agenda(
         "focus_cards": list(emp.focus_cards) if is_player else [],
         "policy_cooldowns": policy_cd_out if is_player else [],
         "trade_deal_schedule": trade_schedule,
+        "monthly_market_trades": list(emp.monthly_market_trades) if is_player else [],
         "visible_pois": list(emp.active_events[:25]) if is_player else [],
         "pending_actions": list(pending_actions or []),
     }
@@ -211,7 +233,7 @@ def project_map(state: GameState, strict_fog: bool = True) -> Dict[str, Any]:
 def project_system(state: GameState, sys_id: str) -> Dict[str, Any]:
     sys = state.systems.get(sys_id)
     if sys is None:
-        return {"error": "该星系尚未探索或不在当前情报范围内（战争迷雾已屏蔽）"}
+        return {"error": "该星系尚未探索或不在当前情报范围内"}
     planets = []
     for emp in state.empires.values():
         for pl in emp.planets.values():
@@ -262,12 +284,16 @@ def project_empire(
     eid = empire_id or state.player_id or "0"
     emp = state.empires.get(eid)
     if emp is None:
-        return {"error": f"帝国 #{eid} 尚未建交或不在当前情报范围内（战争迷雾已屏蔽）"}
+        return {"error": f"帝国 #{eid} 尚未建交或不在当前情报范围内"}
 
     is_player = emp.id == state.player_id
     pol_catalog = knowledge.policies() if knowledge else {}
     edict_catalog = knowledge.edicts() if knowledge else {}
     tech_catalog = knowledge.technologies() if knowledge else {}
+    tc_catalog = knowledge.tradition_categories() if knowledge else {}
+    trad_catalog = knowledge.traditions() if knowledge else {}
+    perk_catalog = knowledge.ascension_perks() if knowledge else {}
+    relic_catalog = knowledge.relics() if knowledge else {}
 
     policies_ui = []
     for pkey, selected in sorted(emp.active_policies.items()):
@@ -282,7 +308,8 @@ def project_empire(
             }
         )
 
-    edicts_ui = []
+    edicts_ui: List[Dict[str, Any]] = []
+    locked_edicts_ui: List[Dict[str, Any]] = []
     active_edict_set = set(emp.edicts)
     for ekey in emp.edicts:
         meta = edict_catalog.get(ekey, {})
@@ -291,6 +318,8 @@ def project_empire(
                 "key": ekey,
                 "label": meta.get("label", ekey),
                 "active": True,
+                "eligible": True,
+                "blocked_reasons": [],
                 "upkeep": meta.get("upkeep", {}),
                 "modifiers": meta.get("modifiers", {}),
             }
@@ -299,17 +328,37 @@ def project_empire(
         for ekey, meta in sorted(edict_catalog.items()):
             if ekey in active_edict_set:
                 continue
-            if len(edicts_ui) >= 48:
-                break
-            edicts_ui.append(
-                {
-                    "key": ekey,
-                    "label": meta.get("label", ekey),
-                    "active": False,
-                    "upkeep": meta.get("upkeep", {}),
-                    "modifiers": meta.get("modifiers", {}),
-                }
-            )
+            ok_ed, blocked = evaluate_edict_eligibility(meta, emp)
+            row = {
+                "key": ekey,
+                "label": meta.get("label", ekey),
+                "active": False,
+                "eligible": ok_ed,
+                "blocked_reasons": blocked,
+                "upkeep": meta.get("upkeep", {}),
+                "modifiers": meta.get("modifiers", {}),
+            }
+            if ok_ed:
+                edicts_ui.append(row)
+            else:
+                locked_edicts_ui.append(row)
+
+    current_research_list: List[Dict[str, Any]] = []
+    if is_player:
+        for area in ("physics", "society", "engineering"):
+            cur = (emp.current_research or {}).get(area)
+            if cur:
+                tk = str(cur.get("technology") or "")
+                tm = tech_catalog.get(tk, {})
+                current_research_list.append(
+                    {
+                        "area": area,
+                        "technology": tk,
+                        "label": tm.get("label", tk),
+                        "progress": round(float(cur.get("progress") or 0.0), 1),
+                        "cost": tm.get("cost", ""),
+                    }
+                )
 
     tech_alts_ui: Dict[str, List[Dict[str, Any]]] = {}
     for area, keys in emp.tech_alternatives.items():
@@ -322,6 +371,107 @@ def project_empire(
             }
             for tk in keys
         ]
+
+    # Unity Progression: Adopted Tradition Trees, Adoptable Trees, Ascension Perks, Relics, Leaders, Factions
+    unity_progression: Dict[str, Any] = {}
+    if is_player:
+        owned_trads = set(emp.traditions)
+        adopted_cat_keys = list(emp.tradition_categories)
+        adopted_trees: List[Dict[str, Any]] = []
+        finished_count = 0
+        for ckey in adopted_cat_keys:
+            cmeta = tc_catalog.get(ckey, {})
+            tlist = list(cmeta.get("traditions") or [])
+            adopt_key = str(cmeta.get("adoption_bonus") or "")
+            finish_key = str(cmeta.get("finish_bonus") or "")
+            picked = [tk for tk in tlist if tk in owned_trads]
+            avail_next = [
+                {
+                    "key": tk,
+                    "label": trad_catalog.get(tk, {}).get("label", tk),
+                    "unlocks_agenda": trad_catalog.get(tk, {}).get("unlocks_agenda", ""),
+                }
+                for tk in tlist
+                if tk not in owned_trads
+            ]
+            is_finished = bool(finish_key and finish_key in owned_trads) or (len(tlist) > 0 and len(picked) >= len(tlist))
+            if is_finished:
+                finished_count += 1
+            adopted_trees.append(
+                {
+                    "key": ckey,
+                    "label": cmeta.get("label", ckey),
+                    "picked_count": len(picked),
+                    "total_count": len(tlist),
+                    "finished": is_finished,
+                    "adoption_bonus": adopt_key,
+                    "finish_bonus": finish_key,
+                    "picked_traditions": [
+                        {"key": tk, "label": trad_catalog.get(tk, {}).get("label", tk)}
+                        for tk in picked
+                    ],
+                    "available_next_traditions": avail_next,
+                }
+            )
+
+        adopted_set = set(adopted_cat_keys)
+        available_new_trees: List[Dict[str, Any]] = []
+        for ckey, cmeta in sorted(tc_catalog.items()):
+            if ckey in adopted_set:
+                continue
+            ok_tr, _rs = evaluate_tradition_tree_eligibility(cmeta, emp)
+            if ok_tr:
+                available_new_trees.append(
+                    {
+                        "key": ckey,
+                        "label": cmeta.get("label", ckey),
+                        "adoption_bonus": cmeta.get("adoption_bonus", ""),
+                    }
+                )
+
+        # Ascension perks (1 base unlocked slot per finished tree; cap display at 8)
+        unlocked_slots = min(8, finished_count)
+        active_perks = [
+            {"key": pk, "label": perk_catalog.get(pk, {}).get("label", pk)}
+            for pk in emp.ascension_perks
+        ]
+        eligible_perks: List[Dict[str, Any]] = []
+        locked_perks: List[Dict[str, Any]] = []
+        for pk, pmeta in sorted(perk_catalog.items()):
+            if pk in emp.ascension_perks:
+                continue
+            ok_ap, rs_ap = evaluate_ascension_perk_eligibility(pmeta, emp)
+            row = {"key": pk, "label": pmeta.get("label", pk), "eligible": ok_ap, "blocked_reasons": rs_ap}
+            if ok_ap:
+                eligible_perks.append(row)
+            else:
+                locked_perks.append(row)
+
+        owned_relics = [
+            {
+                "key": rk,
+                "label": relic_catalog.get(rk, {}).get("label", rk),
+                "activation_duration": relic_catalog.get(rk, {}).get("activation_duration", ""),
+            }
+            for rk in emp.relics
+        ]
+
+        unity_progression = {
+            "adopted_trees": adopted_trees,
+            "available_new_trees": available_new_trees[:18],
+            "ascension_perks": {
+                "unlocked_slots": unlocked_slots,
+                "used_count": len(active_perks),
+                "open_slots": max(0, unlocked_slots - len(active_perks)),
+                "active_perks": active_perks,
+                "eligible_perks": eligible_perks[:24],
+                "locked_perks_count": len(locked_perks),
+            },
+            "relics": owned_relics,
+            "leaders": list(emp.leaders[:30]),
+            "factions": list(emp.factions),
+            "monthly_market_trades": list(emp.monthly_market_trades),
+        }
 
     return {
         "id": emp.id,
@@ -340,14 +490,18 @@ def project_empire(
         "monthly_balance": dict(emp.monthly_balance or emp.resources),
         "policies": policies_ui,
         "edicts": edicts_ui,
+        "locked_edicts": locked_edicts_ui[:60],
         "traditions": list(emp.traditions),
         "ascension_perks": list(emp.ascension_perks),
+        "unity_progression": unity_progression,
         "current_research": dict(emp.current_research) if is_player else {},
+        "current_research_list": current_research_list,
         "tech_alternatives": tech_alts_ui,
         "researched_tech_count": len(emp.researched_techs),
         "active_events": list(emp.active_events[:25]),
         "council_agenda": dict(emp.council_agenda) if is_player else {},
         "situations": list(emp.situations) if is_player else [],
+        "monthly_market_trades": list(emp.monthly_market_trades) if is_player else [],
         "fleets": [
             {
                 "id": f.id,
@@ -369,6 +523,7 @@ def project_empire(
                 "designation": pl.designation,
                 "planet_class": pl.planet_class,
                 "size": pl.size,
+                "ascension_tier": pl.ascension_tier,
                 "stability": round(pl.stability, 1) if is_player else None,
                 "crime": round(pl.crime, 1) if is_player else None,
                 "free_amenities": round(pl.free_amenities, 1) if is_player else None,

@@ -359,6 +359,8 @@ DEFAULT_FAST_SECTIONS: Set[str] = {
     "focus_cards",
     "council_positions",
     "archaeological_sites",
+    "leaders",
+    "pop_factions",
 }
 
 

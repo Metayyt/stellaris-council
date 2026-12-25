@@ -24,6 +24,7 @@ inline constexpr uintptr_t kPolicyDBPtr = 0x035abc10ULL;
 inline constexpr uintptr_t kColonyTypeDBPtr = 0x035ac550ULL;
 inline constexpr uintptr_t kTraditionDBPtr = 0x035aabc0ULL;
 inline constexpr uintptr_t kAscPerkDBPtr = 0x035aabd0ULL;
+inline constexpr uintptr_t kDecisionDBPtr = 0x035ac548ULL;
 } // namespace glob
 
 namespace fn {
@@ -67,6 +68,11 @@ struct CommandSpec {
     size_t field_count;
 };
 
+inline constexpr FieldSpec kFields_CActivateRelicCommand[] = {
+    { 0x2cb1u, 0x48u, "ref_or_obj" },
+    { 0x3d34u, 0x20u, "ref_or_obj" },
+    { 0x409cu, 0x4cu, "u32" },
+};
 inline constexpr FieldSpec kFields_CAddBuildableToQueueCommand[] = {
     { 0x2cb1u, 0x28u, "ref_or_obj" },
     { 0x40e5u, 0x2cu, "ref_or_obj" },
@@ -118,6 +124,9 @@ inline constexpr FieldSpec kFields_CFireLeaderCommand[] = {
 inline constexpr FieldSpec kFields_CHireLeaderCommand[] = {
     { 0x2cb1u, 0x1cu, "ref_or_obj" },
     { 0x4087u, 0x20u, "ref_or_obj" },
+};
+inline constexpr FieldSpec kFields_CIncreasePlanetaryAscensionTierCommand[] = {
+    { 0x396eu, 0x1cu, "ref_or_obj" },
 };
 inline constexpr FieldSpec kFields_CMarketBuyResourceCommand[] = {
     { 0x2d89u, 0x38u, "u32" },
@@ -178,6 +187,11 @@ inline constexpr FieldSpec kFields_CSwitchFleetStanceCommand[] = {
 };
 
 inline constexpr CommandSpec kCommands[] = {
+    {
+        "CActivateRelicCommand", 0x3d3au, 0x032afda8ULL, 0x00167408ULL, 80u,
+        0x00167388ULL, 0x0015e7e0ULL, 0x0015e9a0ULL, 0x001673e8ULL, 0x0015e734ULL,
+        kFields_CActivateRelicCommand, 3u
+    },
     {
         "CAddBuildableToQueueCommand", 0x3e35u, 0x0337ff48ULL, 0x00e8ea90ULL, 48u,
         0x00e8b4d8ULL, 0x00e8b52cULL, 0x00e8b8e0ULL, 0x00e8ea78ULL, 0x00e8ba64ULL,
@@ -262,6 +276,11 @@ inline constexpr CommandSpec kCommands[] = {
         "CIncreaseGameSpeedCommand", 0x402au, 0x0337b1a8ULL, 0x00de7ae4ULL, 32u,
         0x00de7ad8ULL, 0x00de7138ULL, 0x00de711cULL, 0x00de7ae4ULL, 0x00de7b3cULL,
         nullptr, 0u
+    },
+    {
+        "CIncreasePlanetaryAscensionTierCommand", 0x41fbu, 0x032b8570ULL, 0x001bb5b4ULL, 32u,
+        0x001bb5a8ULL, 0x001bab04ULL, 0x001ba8acULL, 0x001bb5b4ULL, 0x001bab54ULL,
+        kFields_CIncreasePlanetaryAscensionTierCommand, 1u
     },
     {
         "CMarketBuyResourceCommand", 0x33f7u, 0x032b69e8ULL, 0x001aef00ULL, 64u,

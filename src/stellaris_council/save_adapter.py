@@ -357,6 +357,93 @@ def _extract_first_contacts(
     return items
 
 
+def _extract_leaders_by_country(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    ld_db = root.get_block("leaders")
+    if ld_db is None:
+        return out
+    for lid, lblk in ld_db.entries:
+        if lid is None or not isinstance(lblk, ClausewitzBlock):
+            continue
+        cid = lblk.scalar("country")
+        if not cid:
+            continue
+        name_blk = lblk.get_block("name")
+        full_blk = name_blk.get_block("full_names") if name_blk else None
+        lname = _resolve_name(full_blk or name_blk, localisation, f"leader_{lid}")
+        lclass = lblk.scalar("class") or lblk.scalar("leader_class") or ""
+        level = _int(lblk.scalar("level"), 1)
+        out.setdefault(cid, []).append(
+            {
+                "id": lid,
+                "name": lname,
+                "class": lclass,
+                "level": level,
+                "age": _int(lblk.scalar("age")),
+            }
+        )
+    return out
+
+
+def _extract_factions_by_country(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    pf_db = root.get_block("pop_factions")
+    if pf_db is None:
+        return out
+    for fid, fblk in pf_db.entries:
+        if fid is None or not isinstance(fblk, ClausewitzBlock):
+            continue
+        cid = fblk.scalar("country")
+        if not cid:
+            continue
+        fname = _resolve_name(fblk.get_block("name"), localisation, fblk.scalar("type") or f"faction_{fid}")
+        out.setdefault(cid, []).append(
+            {
+                "id": fid,
+                "type": fblk.scalar("type") or "",
+                "name": fname,
+                "support_percent": round(_float(fblk.scalar("support_percent")) * 100.0, 1),
+                "approval": round(_float(fblk.scalar("faction_approval")) * 100.0, 1),
+            }
+        )
+    return out
+
+
+def _extract_market_trades_by_country(
+    root: ClausewitzBlock,
+) -> Dict[str, List[Dict[str, Any]]]:
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    mkt = root.get_block("market")
+    if mkt is None:
+        return out
+    mt = mkt.get_block("monthly_trades")
+    if mt is None:
+        return out
+    for item in mt.anonymous_blocks():
+        td = item.get_block("trade_data")
+        if td is None:
+            continue
+        cid = td.scalar("country")
+        if not cid:
+            continue
+        out.setdefault(cid, []).append(
+            {
+                "id": item.scalar("id") or "",
+                "trade_type": td.scalar("trade_type") or "",
+                "resource": td.scalar("resource") or "",
+                "amount": _float(item.scalar("amount")),
+                "price": _float(item.scalar("price")),
+            }
+        )
+    return out
+
+
 def _extract_build_queues_by_owner(
     root: ClausewitzBlock,
 ) -> Dict[str, List[Dict[str, Any]]]:
@@ -834,6 +921,9 @@ def game_state_from_save(
     wars = _extract_wars(root, localisation)
     situations_by_country = _extract_situations_by_country(root, localisation)
     queues_by_owner = _extract_build_queues_by_owner(root)
+    leaders_by_country = _extract_leaders_by_country(root, localisation)
+    factions_by_country = _extract_factions_by_country(root, localisation)
+    market_by_country = _extract_market_trades_by_country(root)
 
     # Index owned fleets by country from country.fleets_manager.owned_fleets or fleet.owner
     # and attach fleets to star systems.
@@ -983,6 +1073,14 @@ def game_state_from_save(
         incoming_actions = _extract_incoming_actions(country)
         first_contacts = _extract_first_contacts(country_id, country, fc_db, localisation)
         build_queues = queues_by_owner.get(country_id, [])
+        ruler_id = country.scalar("ruler") or ""
+        c_leaders = []
+        for ld in leaders_by_country.get(country_id, []):
+            c_leaders.append({**ld, "is_ruler": bool(ruler_id and ld["id"] == ruler_id)})
+        c_factions = factions_by_country.get(country_id, [])
+        c_market = market_by_country.get(country_id, [])
+        trad_cats = _extract_str_list(country.get_block("tradition_categories"))
+        c_relics = _extract_str_list(country.get_block("relics"))
 
         # Attach active planet build queues onto owned Planet objects
         for bq in build_queues:
@@ -1046,6 +1144,11 @@ def game_state_from_save(
             incoming_actions=incoming_actions,
             first_contacts=first_contacts,
             build_queues=build_queues,
+            tradition_categories=trad_cats,
+            relics=c_relics,
+            leaders=c_leaders,
+            factions=c_factions,
+            monthly_market_trades=c_market,
         )
 
     # Mark chokepoints on systems graph

@@ -181,6 +181,12 @@ class Empire:
     incoming_actions: List[Dict[str, Any]] = field(default_factory=list)
     first_contacts: List[Dict[str, Any]] = field(default_factory=list)
     build_queues: List[Dict[str, Any]] = field(default_factory=list)
+    # Unity, Relics, Leaders, Factions & Market Orders (strictly private to owner)
+    tradition_categories: List[str] = field(default_factory=list)
+    relics: List[str] = field(default_factory=list)
+    leaders: List[Dict[str, Any]] = field(default_factory=list)
+    factions: List[Dict[str, Any]] = field(default_factory=list)
+    monthly_market_trades: List[Dict[str, Any]] = field(default_factory=list)
 
     def planet(self, planet_id: str) -> Planet:
         if planet_id not in self.planets:

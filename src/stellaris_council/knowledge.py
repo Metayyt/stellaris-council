@@ -96,6 +96,349 @@ def _safe_parse(path: Path) -> Optional[ClausewitzBlock]:
         return None
 
 
+_STRATEGIC_RESOURCES = {
+    "volatile_motes",
+    "exotic_gases",
+    "rare_crystals",
+    "sr_zro",
+    "sr_dark_matter",
+    "sr_living_metal",
+    "nanites",
+    "minor_artifacts",
+    "astral_threads",
+}
+
+_UNCHECKABLE_GATED_KEYS = {
+    "has_crisis_level",
+    "is_galactic_custodian",
+    "is_galactic_emperor",
+    "is_galactic_community_member",
+    "has_federation",
+    "any_owned_planet",
+    "any_relation",
+    "has_relic",
+    "has_seen_any_bypass",
+    "has_global_flag",
+    "is_at_war",
+    "has_overlord",
+    "is_subject",
+}
+
+
+def _eval_trigger_dict(
+    blk: Any,
+    empire: Any,
+    *,
+    is_potential: bool = True,
+) -> tuple[bool, List[str]]:
+    """Conservative recursive evaluator for common Stellaris 4.x country triggers."""
+    if not isinstance(blk, dict) or not blk:
+        return True, []
+    reasons: List[str] = []
+
+    authority = str(getattr(empire, "authority", "") or "")
+    origin = str(getattr(empire, "origin", "") or "")
+    ethics = set(getattr(empire, "ethics", []) or [])
+    civics = set(getattr(empire, "civics", []) or [])
+    techs = set(getattr(empire, "researched_techs", []) or [])
+    traditions = set(getattr(empire, "traditions", []) or [])
+    perks = set(getattr(empire, "ascension_perks", []) or [])
+    pflags = set(getattr(empire, "policy_flags", []) or [])
+    relics = set(getattr(empire, "relics", []) or [])
+    active_edicts = set(getattr(empire, "edicts", []) or [])
+    stockpiles = getattr(empire, "stockpiles", {}) or {}
+    income = getattr(empire, "monthly_income", {}) or getattr(empire, "monthly_balance", {}) or {}
+
+    is_hive = authority == "auth_hive_mind"
+    is_machine = authority == "auth_machine_intelligence"
+    is_gestalt = is_hive or is_machine
+    is_megacorp = authority == "auth_corporate"
+    is_regular = not is_gestalt
+    is_nomadic = "nomad" in origin or "nomad" in authority or any("nomad" in c for c in civics)
+
+    _CIVIC_EMPIRE_FLAGS = {
+        "is_galactic_curators_empire": {"civic_galactic_curators", "civic_corporate_galactic_curators", "civic_hive_galactic_curators", "civic_machine_galactic_curators"},
+        "is_dark_consortium_empire": {"civic_dark_consortium", "civic_corporate_dark_consortium"},
+        "is_entropy_drinkers_empire": {"civic_entropy_drinkers", "civic_corporate_entropy_drinkers", "civic_hive_entropy_drinkers", "civic_machine_entropy_drinkers"},
+        "is_natural_design_empire": {"civic_natural_design", "civic_corporate_natural_design", "civic_hive_natural_design"},
+        "is_criminal_syndicate": {"civic_criminal_heritage"},
+        "is_catalytic_empire": {"civic_catalytic_processing", "civic_corporate_catalytic_processing", "civic_hive_catalytic_processing", "civic_machine_catalytic_processing"},
+        "is_anglers_empire": {"civic_anglers", "civic_corporate_anglers"},
+        "is_memorialist_empire": {"civic_memorialist", "civic_hive_memorialist", "civic_machine_memorialist"},
+        "is_death_cult_empire": {"civic_death_cult", "civic_death_cult_corporate"},
+        "is_idyllic_bloom_empire": {"civic_idyllic_bloom", "civic_hive_idyllic_bloom"},
+        "is_astrometeorology_empire": {"civic_astrometeorology", "civic_corporate_astrometeorology", "civic_hive_astrometeorology", "civic_machine_astrometeorology"},
+        "is_beastmasters_empire": {"civic_beastmasters", "civic_corporate_beastmasters", "civic_hive_beastmasters", "civic_machine_beastmasters"},
+    }
+
+    def _as_list(val: Any) -> List[Any]:
+        return val if isinstance(val, list) else [val]
+
+    def _check_single(key: str, val: Any) -> tuple[bool, Optional[str]]:
+        if key == "always":
+            if str(val).lower() == "no":
+                return False, "事件/剧情专属或已禁用"
+            return True, None
+        if key == "is_gestalt":
+            want = str(val).lower() == "yes"
+            if is_gestalt != want:
+                return False, "仅格式塔政体" if want else "格式塔不可用"
+            return True, None
+        if key == "is_regular_empire":
+            want = str(val).lower() == "yes"
+            if is_regular != want:
+                return False, "仅常规政体" if want else "常规政体不可用"
+            return True, None
+        if key == "is_machine_empire":
+            want = str(val).lower() == "yes"
+            if is_machine != want:
+                return False, "仅机械帝国" if want else "机械帝国不可用"
+            return True, None
+        if key == "is_hive_empire":
+            want = str(val).lower() == "yes"
+            if is_hive != want:
+                return False, "仅蜂巢思维" if want else "蜂巢思维不可用"
+            return True, None
+        if key == "is_megacorp":
+            want = str(val).lower() == "yes"
+            if is_megacorp != want:
+                return False, "仅巨型企业" if want else "巨型企业不可用"
+            return True, None
+        if key == "is_wilderness_empire":
+            want = str(val).lower() == "yes"
+            is_wild = origin == "origin_wilderness"
+            if is_wild != want:
+                return False, "仅荒野起源" if want else "荒野起源不可用"
+            return True, None
+        if key == "is_nomadic":
+            want = str(val).lower() == "yes"
+            if is_nomadic != want:
+                return False, "仅游牧帝国" if want else "游牧帝国不可用"
+            return True, None
+        if key in _CIVIC_EMPIRE_FLAGS:
+            want = str(val).lower() == "yes"
+            has_c = bool(civics & _CIVIC_EMPIRE_FLAGS[key])
+            if has_c != want:
+                return False, f"需要特定国民理念 ({key})" if want else f"国民理念互斥 ({key})"
+            return True, None
+        if key == "is_individual_machine":
+            want = str(val).lower() == "yes"
+            has_im = is_machine and not is_gestalt
+            if has_im != want:
+                return False, "仅个体机械帝国" if want else "个体机械帝国不可用"
+            return True, None
+        if key in ("is_synthetic_empire", "has_synthetic_ascension", "has_cybernetic_ascension", "has_genetic_ascension", "has_psionic_ascension", "has_purity_ascension", "has_cloning_ascension", "has_mutation_ascension"):
+            want = str(val).lower() == "yes"
+            if want:
+                return False, f"需要飞升路线 {key}"
+            return True, None
+        if key == "has_edict":
+            sval = str(val)
+            if sval not in active_edicts:
+                return False, f"未启用法令 {sval}"
+            return True, None
+        if key == "has_resource" and isinstance(val, dict):
+            rtype = str(val.get("type") or "")
+            if rtype and float(stockpiles.get(rtype, 0.0) or 0.0) <= 0.0 and float(income.get(rtype, 0.0) or 0.0) <= 0.0:
+                return False, f"缺乏资源 {rtype}"
+            return True, None
+        if key in ("has_menace_perk", "has_modifier", "any_situation", "num_researched_techs_of_tier", "has_tech_option", "has_special_project", "has_crisis_level", "is_galactic_custodian", "is_galactic_emperor", "has_federation", "any_owned_planet", "has_overlord", "is_subject"):
+            return False, f"需要特殊条件 {key}"
+        if key.startswith("is_") and key.endswith("_empire") and str(val).lower() == "yes":
+            return False, f"需要特定帝国类型 {key}"
+        if key == "has_origin":
+            sval = str(val)
+            if origin != sval:
+                return False, f"需要起源 {sval}"
+            return True, None
+        if key == "has_authority":
+            sval = str(val)
+            if authority != sval:
+                return False, f"需要政体 {sval}"
+            return True, None
+        if key == "has_ethic":
+            sval = str(val)
+            # Handle fanatic equivalence conservatively
+            base_match = sval in ethics
+            if not base_match and sval.startswith("ethic_") and not sval.startswith("ethic_fanatic_"):
+                fan = "ethic_fanatic_" + sval[len("ethic_") :]
+                base_match = fan in ethics
+            if not base_match:
+                return False, f"需要思潮 {sval}"
+            return True, None
+        if key in ("is_egalitarian", "is_authoritarian", "is_xenophobe", "is_xenophile", "is_pacifist", "is_militarist", "is_spiritualist", "is_materialist"):
+            want = str(val).lower() == "yes"
+            eth_name = key[len("is_") :]
+            has_e = (f"ethic_{eth_name}" in ethics) or (f"ethic_fanatic_{eth_name}" in ethics)
+            if has_e != want:
+                return False, f"需要思潮 ethic_{eth_name}" if want else f"思潮互斥 ethic_{eth_name}"
+            return True, None
+        if key in ("has_civic", "has_valid_civic"):
+            sval = str(val)
+            if sval not in civics:
+                return False, f"需要国民理念 {sval}"
+            return True, None
+        if key == "has_technology":
+            sval = str(val)
+            if sval not in techs:
+                return False, f"需要科技 {sval}"
+            return True, None
+        if key in ("has_tradition", "has_active_tradition"):
+            sval = str(val)
+            if sval not in traditions:
+                return False, f"需要传统 {sval}"
+            return True, None
+        if key in ("has_comms_with_alien_empire", "has_comms_with_alien_civilization"):
+            want = str(val).lower() == "yes"
+            has_comms = any(bool(r.get("communications")) for r in (getattr(empire, "relations", []) or []))
+            if has_comms != want:
+                return False, "需要已接触外星文明" if want else "已接触外星文明时不可用"
+            return True, None
+        if key in ("is_galactic_community_member", "is_active_resolution", "has_active_tenet"):
+            if str(val).lower() == "no":
+                return True, None
+            return False, f"需要星河共同体/教义条件 {key}"
+        if key == "has_ascension_perk":
+            sval = str(val)
+            if sval not in perks:
+                return False, f"需要飞升 {sval}"
+            return True, None
+        if key == "has_policy_flag":
+            sval = str(val)
+            if sval not in pflags:
+                return False, f"需要政策条件 {sval}"
+            return True, None
+        if key == "has_relic":
+            sval = str(val)
+            if sval not in relics:
+                return False, f"需要遗珍 {sval}"
+            return True, None
+        if key == "has_country_flag":
+            sval = str(val)
+            if sval not in pflags:
+                return False, f"需要解锁标记 {sval}"
+            return True, None
+        if key == "custom_tooltip" and isinstance(val, dict):
+            ok_ct, rs_ct = _eval_trigger_dict(val, empire, is_potential=is_potential)
+            return ok_ct, (rs_ct[0] if (not ok_ct and rs_ct) else None)
+        if key in ("OR", "or"):
+            sub_list = _as_list(val)
+            if not any(isinstance(sd, dict) and _eval_trigger_dict(sd, empire, is_potential=is_potential)[0] for sd in sub_list):
+                return False, "未满足任一前置条件"
+            return True, None
+        if key in ("AND", "and"):
+            for sd in _as_list(val):
+                if isinstance(sd, dict):
+                    ok, rs = _eval_trigger_dict(sd, empire, is_potential=is_potential)
+                    if not ok:
+                        return False, (rs[0] if rs else "未满足复合条件")
+            return True, None
+        if key in ("NOR", "nor"):
+            for sd in _as_list(val):
+                if isinstance(sd, dict):
+                    ok, _rs = _eval_trigger_dict(sd, empire, is_potential=is_potential)
+                    if ok:
+                        return False, "触发互斥限制"
+            return True, None
+        if key in ("NOT", "not"):
+            for sd in _as_list(val):
+                if isinstance(sd, dict):
+                    ok, _rs = _eval_trigger_dict(sd, empire, is_potential=is_potential)
+                    if ok:
+                        return False, "触发排除条件"
+            return True, None
+        return True, None
+
+    for k, v in blk.items():
+        if k in ("fail_text", "text", "success_text", "value"):
+            continue
+        if k in ("OR", "AND", "NOR", "NOT", "or", "and", "nor", "not"):
+            ok, msg = _check_single(k, v)
+            if not ok and msg:
+                reasons.append(msg)
+        else:
+            for item in _as_list(v):
+                ok, msg = _check_single(k, item)
+                if not ok and msg:
+                    reasons.append(msg)
+    # Deduplicate preserving order
+    dedup = list(dict.fromkeys(reasons))
+    return len(dedup) == 0, dedup[:3]
+
+
+def evaluate_edict_eligibility(edict_meta: Dict[str, Any], empire: Any) -> tuple[bool, List[str]]:
+    """Return ``(eligible, blocked_reasons)`` for one edict on ``empire``."""
+    key = str(edict_meta.get("key") or "")
+    if key in (getattr(empire, "edicts", []) or []):
+        return True, []
+    reasons: List[str] = []
+
+    # Check tech prerequisites
+    researched = set(getattr(empire, "researched_techs", []) or [])
+    for prereq in edict_meta.get("prerequisites") or []:
+        if prereq and prereq not in researched:
+            reasons.append(f"需要科技 {prereq}")
+    for group in edict_meta.get("prerequisites_any") or []:
+        if group and not any(t in researched for t in group):
+            reasons.append(f"需要任一科技 {'/'.join(group[:2])}")
+
+    # Evaluate potential & allow triggers
+    ok_p, r_p = _eval_trigger_dict(edict_meta.get("potential"), empire, is_potential=True)
+    if not ok_p:
+        reasons.extend(r_p)
+    ok_a, r_a = _eval_trigger_dict(edict_meta.get("allow"), empire, is_potential=False)
+    if not ok_a:
+        reasons.extend(r_a)
+
+    # Check strategic resource availability for cost/upkeep
+    stockpiles = getattr(empire, "stockpiles", {}) or {}
+    income = getattr(empire, "monthly_income", {}) or getattr(empire, "monthly_balance", {}) or {}
+    for bucket_name in ("cost", "upkeep"):
+        bucket = edict_meta.get(bucket_name) or {}
+        for rk in bucket:
+            if rk in _STRATEGIC_RESOURCES:
+                if float(stockpiles.get(rk, 0.0) or 0.0) <= 0.0 and float(income.get(rk, 0.0) or 0.0) <= 0.0:
+                    reasons.append(f"缺乏战略资源 {rk}")
+
+    dedup = list(dict.fromkeys(reasons))
+    return len(dedup) == 0, dedup[:3]
+
+
+def evaluate_agenda_eligibility(agenda_meta: Dict[str, Any], empire: Any) -> tuple[bool, List[str]]:
+    reasons: List[str] = []
+    ok_p, r_p = _eval_trigger_dict(agenda_meta.get("potential"), empire, is_potential=True)
+    if not ok_p:
+        reasons.extend(r_p)
+    ok_a, r_a = _eval_trigger_dict(agenda_meta.get("allow"), empire, is_potential=False)
+    if not ok_a:
+        reasons.extend(r_a)
+    cd = (getattr(empire, "council_agenda", {}) or {}).get("cooldowns") or {}
+    if agenda_meta.get("key") in cd:
+        reasons.append("议程冷却中")
+    dedup = list(dict.fromkeys(reasons))
+    return len(dedup) == 0, dedup[:3]
+
+
+def evaluate_tradition_tree_eligibility(tree_meta: Dict[str, Any], empire: Any) -> tuple[bool, List[str]]:
+    ok_p, r_p = _eval_trigger_dict(tree_meta.get("potential"), empire, is_potential=True)
+    return ok_p, r_p
+
+
+def evaluate_ascension_perk_eligibility(perk_meta: Dict[str, Any], empire: Any) -> tuple[bool, List[str]]:
+    key = str(perk_meta.get("key") or "")
+    if key in (getattr(empire, "ascension_perks", []) or []):
+        return False, ["已激活"]
+    reasons: List[str] = []
+    ok_p, r_p = _eval_trigger_dict(perk_meta.get("potential"), empire, is_potential=True)
+    if not ok_p:
+        reasons.extend(r_p)
+    ok_a, r_a = _eval_trigger_dict(perk_meta.get("possible"), empire, is_potential=False)
+    if not ok_a:
+        reasons.extend(r_a)
+    dedup = list(dict.fromkeys(reasons))
+    return len(dedup) == 0, dedup[:3]
+
+
 class LocalGameKnowledge:
     """Lazy, read-only index over the installed Stellaris ``common/`` and ``events/``."""
 
@@ -111,7 +454,29 @@ class LocalGameKnowledge:
         self._edicts: Optional[Dict[str, Dict[str, Any]]] = None
         self._techs: Optional[Dict[str, Dict[str, Any]]] = None
         self._agendas: Optional[Dict[str, Dict[str, Any]]] = None
+        self._trad_cats: Optional[Dict[str, Dict[str, Any]]] = None
+        self._traditions: Optional[Dict[str, Dict[str, Any]]] = None
+        self._asc_perks: Optional[Dict[str, Dict[str, Any]]] = None
+        self._relics: Optional[Dict[str, Dict[str, Any]]] = None
+        self._decisions: Optional[Dict[str, Dict[str, Any]]] = None
         self._event_cache: Dict[str, Dict[str, Any]] = {}
+        self._disk_loaded = False
+
+    def set_language(self, language: str) -> None:
+        if language == self.language:
+            return
+        self.language = language
+        self._loc = None
+        self._policies = None
+        self._edicts = None
+        self._techs = None
+        self._agendas = None
+        self._trad_cats = None
+        self._traditions = None
+        self._asc_perks = None
+        self._relics = None
+        self._decisions = None
+        self._event_cache.clear()
         self._disk_loaded = False
 
     def _catalog_cache_path(self) -> Optional[Path]:
@@ -119,7 +484,17 @@ class LocalGameKnowledge:
             return None
         file_count = 0
         max_mtime = 0
-        for sub in ("policies", "edicts", "technology", "council_agendas"):
+        for sub in (
+            "policies",
+            "edicts",
+            "technology",
+            "council_agendas",
+            "tradition_categories",
+            "traditions",
+            "ascension_perks",
+            "relics",
+            "decisions",
+        ):
             d = self.game_dir / "common" / sub
             if not d.is_dir():
                 continue
@@ -132,9 +507,9 @@ class LocalGameKnowledge:
                 except OSError:
                     pass
         sig = hashlib.sha1(
-            f"{self.game_dir.resolve()}|{self.language}|{file_count}|{max_mtime}".encode("utf-8")
+            f"v4|{self.game_dir.resolve()}|{self.language}|{file_count}|{max_mtime}".encode("utf-8")
         ).hexdigest()[:16]
-        return _KB_CACHE_DIR / f"kb_{sig}.json"
+        return _KB_CACHE_DIR / f"kb_v4_{sig}.json"
 
     def _ensure_disk_cache_loaded(self) -> None:
         if self._disk_loaded:
@@ -146,23 +521,36 @@ class LocalGameKnowledge:
         try:
             data = json.loads(cp.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                if isinstance(data.get("policies"), dict):
-                    self._policies = data["policies"]
-                if isinstance(data.get("edicts"), dict):
-                    self._edicts = data["edicts"]
-                if isinstance(data.get("techs"), dict):
-                    self._techs = data["techs"]
-                if isinstance(data.get("agendas"), dict):
-                    self._agendas = data["agendas"]
+                for attr, key in (
+                    ("_policies", "policies"),
+                    ("_edicts", "edicts"),
+                    ("_techs", "techs"),
+                    ("_agendas", "agendas"),
+                    ("_trad_cats", "tradition_categories"),
+                    ("_traditions", "traditions"),
+                    ("_asc_perks", "ascension_perks"),
+                    ("_relics", "relics"),
+                    ("_decisions", "decisions"),
+                ):
+                    if isinstance(data.get(key), dict):
+                        setattr(self, attr, data[key])
         except Exception:
             pass
 
     def _save_disk_cache(self) -> None:
-        if (
-            self._policies is None
-            or self._edicts is None
-            or self._techs is None
-            or self._agendas is None
+        if any(
+            x is None
+            for x in (
+                self._policies,
+                self._edicts,
+                self._techs,
+                self._agendas,
+                self._trad_cats,
+                self._traditions,
+                self._asc_perks,
+                self._relics,
+                self._decisions,
+            )
         ):
             return
         cp = self._catalog_cache_path()
@@ -178,6 +566,11 @@ class LocalGameKnowledge:
                         "edicts": self._edicts,
                         "techs": self._techs,
                         "agendas": self._agendas,
+                        "tradition_categories": self._trad_cats,
+                        "traditions": self._traditions,
+                        "ascension_perks": self._asc_perks,
+                        "relics": self._relics,
+                        "decisions": self._decisions,
                     },
                     ensure_ascii=False,
                 ),
@@ -270,7 +663,7 @@ class LocalGameKnowledge:
             if blk is None:
                 continue
             for edict_key, eblk in blk.entries:
-                if not edict_key or not isinstance(eblk, ClausewitzBlock) or edict_key.startswith("@"):
+                if not edict_key or not isinstance(eblk, ClausewitzBlock) or edict_key.startswith("@") or edict_key == "inline_script":
                     continue
                 mod_blk = eblk.get_block("modifier")
                 modifiers = (
@@ -288,6 +681,19 @@ class LocalGameKnowledge:
                         upkeep = {k: v for k, v in ub.entries if k and isinstance(v, str)}
                     if cb is not None:
                         cost = {k: v for k, v in cb.entries if k and isinstance(v, str)}
+                pot_blk = eblk.get_block("potential")
+                allow_blk = eblk.get_block("allow")
+                prereq_blk = eblk.get_block("prerequisites")
+                prereqs: List[str] = []
+                prereqs_any: List[List[str]] = []
+                if prereq_blk is not None:
+                    for pk, pv in prereq_blk.entries:
+                        if isinstance(pv, str):
+                            prereqs.append(pv)
+                        elif pk in ("OR", "or") and isinstance(pv, ClausewitzBlock):
+                            opts = [ov for _, ov in pv.entries if isinstance(ov, str)]
+                            if opts:
+                                prereqs_any.append(opts)
                 result[edict_key] = {
                     "key": edict_key,
                     "label": self._loc_text(f"edict_{edict_key}", self._loc_text(edict_key, edict_key)),
@@ -295,6 +701,10 @@ class LocalGameKnowledge:
                     "modifiers": modifiers,
                     "cost": cost,
                     "upkeep": upkeep,
+                    "prerequisites": prereqs,
+                    "prerequisites_any": prereqs_any,
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "allow": allow_blk.as_dict() if allow_blk else {},
                     "source": path.name,
                 }
         self._edicts = result
@@ -353,7 +763,7 @@ class LocalGameKnowledge:
             if blk is None:
                 continue
             for ag_key, ablk in blk.entries:
-                if not ag_key or not isinstance(ablk, ClausewitzBlock) or ag_key.startswith("@"):
+                if not ag_key or not isinstance(ablk, ClausewitzBlock) or ag_key.startswith("@") or ag_key == "inline_script":
                     continue
                 fin_mod = ablk.get_block("finish_modifier")
                 modifiers = (
@@ -361,15 +771,188 @@ class LocalGameKnowledge:
                     if fin_mod
                     else {}
                 )
+                pot_blk = ablk.get_block("potential")
+                allow_blk = ablk.get_block("allow")
                 result[ag_key] = {
                     "key": ag_key,
-                    "label": self._loc_text(f"council_{ag_key}_name", self._loc_text(ag_key, ag_key)),
+                    "label": self._loc_text(f"council_agenda_{ag_key}_name", self._loc_text(f"council_{ag_key}_name", self._loc_text(ag_key, ag_key))),
                     "agenda_cost": ablk.scalar("agenda_cost") or "",
                     "agenda_cooldown": ablk.scalar("agenda_cooldown") or "",
                     "finish_modifier": modifiers,
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "allow": allow_blk.as_dict() if allow_blk else {},
                     "source": path.name,
                 }
         self._agendas = result
+        self._save_disk_cache()
+        return result
+
+    def tradition_categories(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
+        if self._trad_cats is not None:
+            return self._trad_cats
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._trad_cats = result
+            return result
+        folder = self.game_dir / "common" / "tradition_categories"
+        if not folder.is_dir():
+            self._trad_cats = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, cblk in blk.entries:
+                if not key or not isinstance(cblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                t_blk = cblk.get_block("traditions")
+                t_list = [v for _, v in t_blk.entries if isinstance(v, str)] if t_blk else []
+                pot_blk = cblk.get_block("potential")
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "adoption_bonus": cblk.scalar("adoption_bonus") or "",
+                    "finish_bonus": cblk.scalar("finish_bonus") or "",
+                    "traditions": t_list,
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "source": path.name,
+                }
+        self._trad_cats = result
+        self._save_disk_cache()
+        return result
+
+    def traditions(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
+        if self._traditions is not None:
+            return self._traditions
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._traditions = result
+            return result
+        folder = self.game_dir / "common" / "traditions"
+        if not folder.is_dir():
+            self._traditions = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, tblk in blk.entries:
+                if not key or not isinstance(tblk, ClausewitzBlock) or key.startswith("@"):
+                    continue
+                mod_blk = tblk.get_block("modifier")
+                modifiers = {k: v for k, v in mod_blk.entries if k and isinstance(v, str)} if mod_blk else {}
+                poss_blk = tblk.get_block("possible")
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "unlocks_agenda": tblk.scalar("unlocks_agenda") or "",
+                    "modifiers": modifiers,
+                    "possible": poss_blk.as_dict() if poss_blk else {},
+                    "source": path.name,
+                }
+        self._traditions = result
+        self._save_disk_cache()
+        return result
+
+    def ascension_perks(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
+        if self._asc_perks is not None:
+            return self._asc_perks
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._asc_perks = result
+            return result
+        folder = self.game_dir / "common" / "ascension_perks"
+        if not folder.is_dir():
+            self._asc_perks = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, pblk in blk.entries:
+                if not key or not isinstance(pblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                mod_blk = pblk.get_block("modifier")
+                modifiers = {k: v for k, v in mod_blk.entries if k and isinstance(v, str)} if mod_blk else {}
+                pot_blk = pblk.get_block("potential")
+                poss_blk = pblk.get_block("possible")
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "modifiers": modifiers,
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "possible": poss_blk.as_dict() if poss_blk else {},
+                    "source": path.name,
+                }
+        self._asc_perks = result
+        self._save_disk_cache()
+        return result
+
+    def relics(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
+        if self._relics is not None:
+            return self._relics
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._relics = result
+            return result
+        folder = self.game_dir / "common" / "relics"
+        if not folder.is_dir():
+            self._relics = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, rblk in blk.entries:
+                if not key or not isinstance(rblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "activation_duration": rblk.scalar("activation_duration") or "",
+                    "source": path.name,
+                }
+        self._relics = result
+        self._save_disk_cache()
+        return result
+
+    def decisions(self) -> Dict[str, Dict[str, Any]]:
+        self._ensure_disk_cache_loaded()
+        if self._decisions is not None:
+            return self._decisions
+        result: Dict[str, Dict[str, Any]] = {}
+        if self.game_dir is None:
+            self._decisions = result
+            return result
+        folder = self.game_dir / "common" / "decisions"
+        if not folder.is_dir():
+            self._decisions = result
+            return result
+        for path in sorted(folder.glob("*.txt")):
+            blk = _safe_parse(path)
+            if blk is None:
+                continue
+            for key, dblk in blk.entries:
+                if not key or not isinstance(dblk, ClausewitzBlock) or key.startswith("@") or key == "inline_script":
+                    continue
+                pot_blk = dblk.get_block("potential")
+                allow_blk = dblk.get_block("allow")
+                res_blk = dblk.get_block("resources")
+                cb = res_blk.get_block("cost") if res_blk else None
+                cost = {k: v for k, v in cb.entries if k and isinstance(v, str)} if cb else {}
+                result[key] = {
+                    "key": key,
+                    "label": self._loc_text(key, key),
+                    "cost": cost,
+                    "potential": pot_blk.as_dict() if pot_blk else {},
+                    "allow": allow_blk.as_dict() if allow_blk else {},
+                    "source": path.name,
+                }
+        self._decisions = result
         self._save_disk_cache()
         return result
 

@@ -3,6 +3,42 @@
   "arm64_slice_size": "0x36b3538",
   "binary": "/Users/yuyuetao/Library/Application Support/Steam/steamapps/common/Stellaris/stellaris.app/Contents/MacOS/stellaris",
   "commands": {
+    "CActivateRelicCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1471496,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 72,
+          "offset_hex": "0x48",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 15668,
+          "token_hex": "0x3d34"
+        },
+        {
+          "kind": "u32",
+          "offset": 76,
+          "offset_hex": "0x4c",
+          "token": 16540,
+          "token_hex": "0x409c"
+        }
+      ],
+      "name": "CActivateRelicCommand",
+      "slot_clone": 1471464,
+      "slot_dtor_del": 1471368,
+      "slot_execute": 1436064,
+      "slot_get_type": 1471456,
+      "slot_is_valid": 1435616,
+      "slot_write_members": 1435444,
+      "token": 15674,
+      "vtable_rva": 53149096
+    },
     "CAddBuildableToQueueCommand": {
       "alloc_size": 48,
       "factory_rva": 15264400,
@@ -422,6 +458,28 @@
       "slot_write_members": 14580540,
       "token": 16426,
       "vtable_rva": 53981608
+    },
+    "CIncreasePlanetaryAscensionTierCommand": {
+      "alloc_size": 32,
+      "factory_rva": 1815988,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14702,
+          "token_hex": "0x396e"
+        }
+      ],
+      "name": "CIncreasePlanetaryAscensionTierCommand",
+      "slot_clone": 1815988,
+      "slot_dtor_del": 1815976,
+      "slot_execute": 1812652,
+      "slot_get_type": 1815980,
+      "slot_is_valid": 1813252,
+      "slot_write_members": 1813332,
+      "token": 16891,
+      "vtable_rva": 53183856
     },
     "CMarketBuyResourceCommand": {
       "alloc_size": 64,
@@ -851,6 +909,7 @@
     "kColonyTypeDBPtr": "0x35ac550",
     "kConsoleCmdMgrPtr": "0x3600738",
     "kCountryPoolPtr": "0x35a9f68",
+    "kDecisionDBPtr": "0x35ac548",
     "kFleetPoolPtr": "0x35aa650",
     "kGalObjPoolPtr": "0x35aa848",
     "kGameStatePtr": "0x35f81f8",

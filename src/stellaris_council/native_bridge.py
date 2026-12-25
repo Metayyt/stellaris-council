@@ -206,6 +206,15 @@ class NativeMacBridge:
     def state_version(self) -> int:
         return self._state_version
 
+    def set_language(self, language: str) -> None:
+        if language == self.language:
+            return
+        self.language = language
+        if self.knowledge is not None and hasattr(self.knowledge, "set_language"):
+            self.knowledge.set_language(language)
+        self._loaded_mtime = 0.0
+        self._state_version += 1
+
     def _get_knowledge(self) -> LocalGameKnowledge:
         if self.knowledge is None:
             self.knowledge = LocalGameKnowledge(self.game_dir, language=self.language)
@@ -490,6 +499,82 @@ class NativeMacBridge:
                         "u32_0x1c": target_id,
                         "asc_perk_0x20": perk_key,
                     },
+                }
+        elif action.kind == "activate_relic":
+            relic_key = str(action.payload.get("relic") or "").strip()
+            if relic_key and _safe_id(relic_key):
+                native_cmd_payload = {
+                    "command_class": "CActivateRelicCommand",
+                    "fields": {
+                        "u32_0x48": target_id,
+                        "str_0x20": relic_key,
+                        "u32_0x4c": 0,
+                    },
+                }
+        elif action.kind == "ascend_planet" and action.planet_id:
+            emp = state.empires.get(action.empire_id)
+            pl = emp.planets.get(str(action.planet_id)) if emp else None
+            raw_col = pl.colony_id if (pl and pl.colony_id and pl.colony_id.isdigit()) else str(action.planet_id)
+            if raw_col.isdigit():
+                native_cmd_payload = {
+                    "command_class": "CIncreasePlanetaryAscensionTierCommand",
+                    "fields": {"u32_0x1c": int(raw_col)},
+                }
+        elif action.kind == "set_situation_approach":
+            sit_id = str(action.payload.get("situation_id") or "").strip()
+            approach = str(action.payload.get("approach") or "").strip()
+            if sit_id.isdigit() and approach and _safe_id(approach):
+                native_cmd_payload = {
+                    "command_class": "CSetSituationApproachCommand",
+                    "fields": {
+                        "u32_0x1c": int(sit_id),
+                        "str_0x20": approach,
+                    },
+                }
+        elif action.kind == "toggle_auto_research":
+            native_cmd_payload = {
+                "command_class": "CAutoResearchTechnologyCommand",
+                "fields": {"u32_0x1c": target_id},
+            }
+        elif action.kind == "cancel_research":
+            tech_key = str(action.payload.get("tech") or "").strip()
+            if tech_key and _safe_id(tech_key):
+                native_cmd_payload = {
+                    "command_class": "CCancelResearchTechnologyCommand",
+                    "fields": {
+                        "u32_0x1c": target_id,
+                        "tech_0x20": tech_key,
+                    },
+                }
+        elif action.kind in ("hire_leader", "fire_leader"):
+            lid = str(action.payload.get("leader_id") or "").strip()
+            if lid.isdigit():
+                # Never allow dismissing the current ruler
+                if action.kind == "fire_leader":
+                    emp = state.empires.get(action.empire_id)
+                    if emp and any(ld.get("id") == lid and ld.get("is_ruler") for ld in emp.leaders):
+                        msg = "拒绝解雇当前帝国统治者"
+                        audit_entry["ok"] = False
+                        audit_entry["detail"] = msg
+                        self.audit_log.append(audit_entry)
+                        return ActionResult(ok=False, action=action, detail=msg, turn=state.turn)
+                native_cmd_payload = {
+                    "command_class": "CHireLeaderCommand" if action.kind == "hire_leader" else "CFireLeaderCommand",
+                    "fields": {"u32_0x1c": target_id, "u32_0x20": int(lid)},
+                }
+        elif action.kind == "reinforce_fleet":
+            fid = str(action.payload.get("fleet_id") or "").strip()
+            if fid.isdigit():
+                native_cmd_payload = {
+                    "command_class": "CReinforceFleetCommand",
+                    "fields": {"u32_0x1c": target_id, "u32_0x20": int(fid)},
+                }
+        elif action.kind == "switch_fleet_stance":
+            fid = str(action.payload.get("fleet_id") or "").strip()
+            if fid.isdigit():
+                native_cmd_payload = {
+                    "command_class": "CSwitchFleetStanceCommand",
+                    "fields": {"u32_0x1c": int(fid)},
                 }
 
         if native_cmd_payload is not None:

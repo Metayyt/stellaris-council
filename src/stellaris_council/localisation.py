@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _LINE_RE = re.compile(r'^\s*([A-Za-z0-9_.\-]+):\d*\s+"(.*)"\s*$')
 _DOLLAR_RE = re.compile(r"\$([A-Za-z0-9_.\-]+)\$")
-_FORMAT_CODE_RE = re.compile(r"§[A-Za-z!]|£[A-Za-z0-9_]+£")
+_FORMAT_CODE_RE = re.compile(r"§[A-Za-z!]|£[A-Za-z0-9_]+£|\|\|\|[^\s]*|\d*&![A-Za-z]+")
 
 _CACHE: Dict[Tuple[str, Tuple[str, ...]], "Localisation"] = {}
 _DISK_CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "runtime" / "cache"
@@ -75,8 +75,8 @@ class Localisation:
                     if raw_val:
                         vars_map[vkey] = self.resolve(raw_val, raw_val) or raw_val
 
-        # Handle Stellaris 4.x composite empire/planet templates
-        if key in ("%ADJECTIVE%", "%ADJ%"):
+        # Handle Stellaris 4.x composite empire/planet/leader templates
+        if key in ("%ADJECTIVE%", "%ADJ%") or (key.startswith("%") and key.endswith("%") and key not in self.entries):
             parts = [vars_map[k] for k in sorted(vars_map) if vars_map[k]]
             if parts:
                 return " ".join(parts)

@@ -184,6 +184,11 @@ def apply_fog_of_war(state: GameState, viewer_id: Optional[str] = None) -> GameS
         me.incoming_actions = []
         me.first_contacts = []
         me.build_queues = []
+        me.tradition_categories = []
+        me.relics = []
+        me.leaders = []
+        me.factions = []
+        me.monthly_market_trades = []
         me.trade_deal_ids = [
             td_id
             for td_id, td in state.trade_deals.items()

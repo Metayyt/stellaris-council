@@ -837,15 +837,339 @@ class NativeLlmPresetsAndTestConnectionTest(unittest.TestCase):
         ui_dir = Path(__file__).resolve().parent.parent / "src" / "stellaris_council" / "ui"
         html = (ui_dir / "index.html").read_text(encoding="utf-8")
         css = (ui_dir / "styles.css").read_text(encoding="utf-8").lower()
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("#070b14", css)
         self.assertNotIn("#050811", css)
-        for tab_id in ("tab-launcher", "tab-schedule", "tab-map", "tab-economy", "tab-governance", "tab-events", "tab-ai"):
+        self.assertNotIn("无身份剧透", html)
+        self.assertNotIn("无身份剧透", app_js)
+        for tab_id in (
+            "tab-launcher",
+            "tab-schedule",
+            "tab-map",
+            "tab-economy",
+            "tab-governance",
+            "tab-events",
+            "tab-ai",
+            "tab-playbooks",
+            "tab-evolve",
+        ):
             idx = html.find(f'id="{tab_id}"')
             self.assertNotEqual(idx, -1, f"missing {tab_id}")
             snippet = html[idx : idx + 600]
             self.assertIn("voice-bar", snippet, f"missing voice-bar in {tab_id}")
         self.assertIn('id="btnMicChat"', html)
         self.assertIn('id="btnMicDoctrine"', html)
+        # Verify Stellaris 2D map orientation default (+X=West, +Y=South -> flipX=true, flipY=false)
+        self.assertIn("flipX: true, flipY: false", app_js)
+        self.assertIn("selected_region", app_js)
+
+
+class Turn4FeaturesTest(unittest.TestCase):
+    def test_edict_eligibility_and_leader_localisation(self) -> None:
+        from stellaris_council.knowledge import (
+            evaluate_ascension_perk_eligibility,
+            evaluate_edict_eligibility,
+        )
+
+        emp = Empire(
+            id="0",
+            name="Test Democracy",
+            persona=Persona("T", "tech", "calm"),
+            authority="auth_democratic",
+            origin="origin_default",
+            ethics=["ethic_egalitarian", "ethic_pacifist", "ethic_spiritualist"],
+            civics=["civic_galactic_curators"],
+            researched_techs=["tech_planetary_unification"],
+            traditions=["tr_discovery_adopt"],
+            edicts=["map_the_stars"],
+            stockpiles={"energy": 100.0, "unity": 200.0},
+            monthly_balance={"energy": 10.0, "unity": 20.0},
+        )
+        # Active edict stays eligible
+        ok, rs = evaluate_edict_eligibility({"key": "map_the_stars", "potential": {"always": "no"}}, emp)
+        self.assertTrue(ok)
+        self.assertEqual(rs, [])
+
+        # Gestalt-only, nomad-only, ethic mismatch, civic mismatch, missing strategic resource, always=no
+        cases = [
+            ({"key": "e_gest", "potential": {"is_gestalt": "yes"}}, "格式塔"),
+            ({"key": "e_nomad", "potential": {"is_nomadic": "yes"}}, "游牧"),
+            ({"key": "e_auth", "potential": {"is_authoritarian": "yes"}}, "ethic_authoritarian"),
+            ({"key": "e_dark", "potential": {"is_dark_consortium_empire": "yes"}}, "is_dark_consortium_empire"),
+            ({"key": "e_tech", "prerequisites": ["tech_mega_engineering"]}, "tech_mega_engineering"),
+            ({"key": "e_or_tech", "prerequisites_any": [["tech_mine_volatile_motes", "tech_volatile_motes"]]}, "tech_mine_volatile_motes"),
+            ({"key": "e_sr", "upkeep": {"sr_zro": "1"}}, "sr_zro"),
+            ({"key": "e_no", "potential": {"always": "no"}}, "已禁用"),
+            ({"key": "e_ct", "potential": {"custom_tooltip": {"fail_text": "x", "has_technology": "tech_missing"}}}, "tech_missing"),
+        ]
+        for meta, expected_substr in cases:
+            ok, reasons = evaluate_edict_eligibility(meta, emp)
+            self.assertFalse(ok, f"{meta['key']} should be ineligible")
+            self.assertTrue(any(expected_substr in r for r in reasons), f"{meta['key']}: {reasons}")
+
+        # Positive civic + ethic checks pass
+        ok_ok, _ = evaluate_edict_eligibility(
+            {
+                "key": "decentralized_research",
+                "potential": {"is_galactic_curators_empire": "yes", "is_egalitarian": "yes", "is_nomadic": "no"},
+            },
+            emp,
+        )
+        self.assertTrue(ok_ok)
+
+        # Ascension perk eligibility check handles custom_tooltip list unwrapping
+        ok_ap, rs_ap = evaluate_ascension_perk_eligibility(
+            {"key": "ap_test", "possible": {"custom_tooltip": {"fail_text": "f", "has_tradition": "tr_missing"}}},
+            emp,
+        )
+        self.assertFalse(ok_ap)
+        self.assertTrue(any("tr_missing" in r for r in rs_ap))
+
+        # Leader composite template & Paradox Chinese metadata cleanup
+        loc = Localisation({"HUMAN1_CHR_Carmela": "卡梅拉", "HUMAN1_CHR_Conti": "孔蒂"})
+        blk = parse_clausewitz(
+            'key="%LEADER_2%" variables={ { key="1" value={ key="HUMAN1_CHR_Carmela" } } { key="2" value={ key="HUMAN1_CHR_Conti" } } }'
+        )
+        self.assertEqual(loc.resolve_name_block(blk, "fallback"), "卡梅拉 孔蒂")
+        loc_meta = Localisation({"L1": "勇|||reg:雍", "L2": "谢1&!xing"})
+        self.assertEqual(loc_meta.resolve("L1"), "勇")
+        self.assertEqual(loc_meta.resolve("L2"), "谢")
+
+    def test_unity_projection_and_fog_stripping(self) -> None:
+        from stellaris_council.projection import project_empire
+
+        player = Empire(
+            id="0",
+            name="Player",
+            persona=Persona("P", "tech", "calm"),
+            tradition_categories=["tradition_discovery"],
+            traditions=["tr_discovery_adopt", "tr_discovery_finish"],
+            ascension_perks=["ap_transcendent_learning"],
+            relics=["r_celestial_chart_0"],
+            leaders=[{"id": "1", "name": "Alice", "class": "scientist", "level": 3, "age": 30, "is_ruler": True}],
+            factions=[{"id": "2", "type": "progressive", "name": "Reform", "support_percent": 50.0, "approval": 70.0}],
+            monthly_market_trades=[{"id": "9", "trade_type": "market_sell", "resource": "energy", "amount": 64.0, "price": 0.0}],
+            current_research={"physics": {"technology": "tech_lasers_2", "progress": 120.5}},
+            visited_systems=["s0"],
+            intel_by_country={"1": 50.0},
+            relations=[{"country": "1", "communications": True}],
+        )
+        other = Empire(
+            id="1",
+            name="AI",
+            persona=Persona("A", "war", "bold"),
+            tradition_categories=["tradition_supremacy"],
+            relics=["r_secret_relic"],
+            leaders=[{"id": "99", "name": "Secret", "class": "commander", "level": 5}],
+            factions=[{"id": "88", "type": "imperialist", "name": "War"}],
+            monthly_market_trades=[{"id": "77", "trade_type": "market_buy", "resource": "alloys", "amount": 10.0}],
+        )
+        state = GameState(
+            date="2214.04.03",
+            player_id="0",
+            empires={"0": player, "1": other},
+            systems={"s0": StarSystem(id="s0", name="Sol", owner_id="0")},
+        )
+        masked = apply_fog_of_war(state, "0")
+        self.assertEqual(masked.empires["1"].tradition_categories, [])
+        self.assertEqual(masked.empires["1"].relics, [])
+        self.assertEqual(masked.empires["1"].leaders, [])
+        self.assertEqual(masked.empires["1"].factions, [])
+        self.assertEqual(masked.empires["1"].monthly_market_trades, [])
+
+        proj = project_empire(masked, "0", LocalGameKnowledge(Path("/tmp/sc_no_kb")))
+        self.assertEqual(len(proj["current_research_list"]), 1)
+        self.assertEqual(proj["current_research_list"][0]["technology"], "tech_lasers_2")
+        up = proj["unity_progression"]
+        self.assertEqual(len(up["adopted_trees"]), 1)
+        self.assertEqual(len(up["relics"]), 1)
+        self.assertEqual(len(up["leaders"]), 1)
+        self.assertEqual(len(up["factions"]), 1)
+        self.assertEqual(len(up["monthly_market_trades"]), 1)
+
+    def test_playbooks_bilingual_and_no_claude(self) -> None:
+        from stellaris_council.playbooks import compile_playbook_prompt, list_playbooks
+
+        data = list_playbooks()
+        self.assertEqual(len(data["playbooks"]), 16)
+        raw = json.dumps(data, ensure_ascii=False).lower()
+        self.assertNotIn("claude", raw)
+        self.assertNotIn("anthropic", raw)
+        p_zh = compile_playbook_prompt(data["enabled_ids"], lang="zh-CN")
+        p_en = compile_playbook_prompt(data["enabled_ids"], lang="en-US")
+        self.assertTrue(len(p_zh) > 100)
+        self.assertTrue(len(p_en) > 100)
+        self.assertNotEqual(p_zh, p_en)
+
+    def test_self_evolution_sandbox_approve_rollback_and_auto_rollback(self) -> None:
+        from stellaris_council.self_evolve import SelfEvolutionManager, resolve_repo_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            sample = root / "src" / "mod.py"
+            sample.write_text("VALUE = 1\n", encoding="utf-8")
+            (root / "tests" / "test_mod.py").write_text(
+                "import unittest, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))\n"
+                "import mod\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertIn(mod.VALUE, (1, 2))\n",
+                encoding="utf-8",
+            )
+            # Sandbox blocks traversal & protected paths
+            for bad in ("../outside.py", ".git/config", ".env", "LICENSE", "runtime/x"):
+                with self.assertRaises(ValueError):
+                    resolve_repo_file(root, bad)
+
+            mgr = SelfEvolutionManager(repo_root=root, run_tests=True)
+            prop_res = mgr.propose(
+                title="Bump VALUE to 2",
+                diagnosis="test",
+                edits=[{"path": "src/mod.py", "target": "VALUE = 1", "replacement": "VALUE = 2"}],
+                pause_game=False,
+            )
+            self.assertTrue(prop_res["ok"])
+            prop = prop_res["proposal"]
+            self.assertIn("-VALUE = 1", prop["diff"])
+            self.assertIn("+VALUE = 2", prop["diff"])
+            approved = mgr.approve(prop["id"])
+            self.assertEqual(approved["status"], "applied")
+            self.assertEqual(sample.read_text(encoding="utf-8"), "VALUE = 2\n")
+
+            rolled = mgr.rollback(prop["id"])
+            self.assertEqual(rolled["proposal"]["status"], "rolled_back")
+            self.assertEqual(sample.read_text(encoding="utf-8"), "VALUE = 1\n")
+
+            # Auto-rollback when unit tests fail!
+            bad_prop = mgr.propose(
+                title="Break VALUE",
+                diagnosis="bad edit",
+                edits=[{"path": "src/mod.py", "target": "VALUE = 1", "replacement": "VALUE = 999"}],
+                pause_game=False,
+            )["proposal"]
+            bad_res = mgr.approve(bad_prop["id"])
+            self.assertEqual(bad_res["status"], "failed_rolled_back")
+            self.assertEqual(sample.read_text(encoding="utf-8"), "VALUE = 1\n")
+
+    def test_i18n_key_parity_and_new_http_apis(self) -> None:
+        import re
+
+        i18n_path = Path(__file__).resolve().parent.parent / "src" / "stellaris_council" / "ui" / "i18n.js"
+        text = i18n_path.read_text(encoding="utf-8")
+        zh_block = text.split('"zh-CN": {', 1)[1].split('"en-US": {', 1)[0]
+        en_block = text.split('"en-US": {', 1)[1].split("  };\n", 1)[0]
+        zh_keys = set(re.findall(r"^\s*([a-z0-9_]+)\s*:", zh_block, re.M))
+        en_keys = set(re.findall(r"^\s*([a-z0-9_]+)\s*:", en_block, re.M))
+        self.assertGreater(len(zh_keys), 40)
+        self.assertEqual(zh_keys, en_keys, f"i18n mismatch: zh-only={zh_keys - en_keys}, en-only={en_keys - zh_keys}")
+
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_t4_http_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        demo = build_demo_state()
+        demo.player_id = "technocracy"
+        bridge._state = demo
+        app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url="", api_key="", model=""))
+        server = create_server(app, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/i18n.js", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("STELLARIS_I18N", resp.read().decode("utf-8"))
+            for ep in ("/api/playbooks", "/api/config/language", "/api/evolve/proposals"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIsInstance(json.loads(resp.read().decode("utf-8")), dict)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_new_native_commands_relic_ascend_situation_leader(self) -> None:
+        sock_path = f"/tmp/sc_t4_cmd_{os.getpid()}.sock"
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(4)
+        stop = threading.Event()
+        posted: list[str] = []
+
+        def loop() -> None:
+            srv.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                with conn:
+                    raw = conn.recv(4096).decode().strip()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    m = req["method"]
+                    if m == "ping":
+                        res = {"pid": 321, "mode": "active", "hooked": True, "supported_commands": 33}
+                    elif m == "get_live_status":
+                        res = {"in_game": True, "paused": True, "speed": 2, "num_players": 1}
+                    elif m == "post_command":
+                        posted.append(req["params"]["command_class"])
+                        res = {"accepted": True, "command": req["params"]["command_class"], "token": 1}
+                    else:
+                        res = {"accepted": True}
+                    conn.sendall((json.dumps({"id": req["id"], "ok": True, "result": res}) + "\n").encode())
+
+        t = threading.Thread(target=loop, daemon=True)
+        t.start()
+        try:
+            bridge = NativeMacBridge(
+                sock_path=Path(sock_path),
+                save_path=Path("/tmp/sc_no_such_save.sav"),
+                game_dir=Path("/tmp/sc_no_such_game_dir"),
+                player_legal_only=True,
+            )
+            demo = build_demo_state()
+            demo.player_id = "0"
+            demo.empires["0"] = demo.empires.pop("technocracy")
+            demo.empires["0"].leaders = [
+                {"id": "100", "name": "Ruler", "class": "official", "level": 3, "is_ruler": True},
+                {"id": "101", "name": "Sci", "class": "scientist", "level": 2, "is_ruler": False},
+            ]
+            bridge._state = demo
+
+            self.assertTrue(bridge.execute(Action(0, "0", "activate_relic", payload={"relic": "r_celestial_chart_0"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "ascend_planet", planet_id="3", payload={"planet_id": "3"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "set_situation_approach", payload={"situation_id": "5", "approach": "approach_a"}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "toggle_auto_research", payload={"enable": True}, rationale="t", actor="t")).ok)
+            self.assertTrue(bridge.execute(Action(0, "0", "cancel_research", payload={"tech": "tech_lasers_2"}, rationale="t", actor="t")).ok)
+
+            # Firing the ruler must be refused!
+            r_refuse = bridge.execute(Action(0, "0", "fire_leader", payload={"leader_id": "100"}, rationale="t", actor="t"))
+            self.assertFalse(r_refuse.ok)
+
+            self.assertEqual(
+                posted,
+                [
+                    "CActivateRelicCommand",
+                    "CIncreasePlanetaryAscensionTierCommand",
+                    "CSetSituationApproachCommand",
+                    "CAutoResearchTechnologyCommand",
+                    "CCancelResearchTechnologyCommand",
+                ],
+            )
+        finally:
+            stop.set()
+            srv.close()
+            if os.path.exists(sock_path):
+                os.unlink(sock_path)
 
 
 if __name__ == "__main__":

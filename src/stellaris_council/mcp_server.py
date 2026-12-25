@@ -27,9 +27,10 @@ from .knowledge import LocalGameKnowledge, WikiSearcher
 from .localisation import Localisation
 from .models import Action, PlanetDirective
 from .pdx_launcher import launch_paradox_launcher
+from .playbooks import list_playbooks
 from .probe import detect_game_dir, probe_install
 from .process_inspector import inspect_live_processes
-from .projection import project_schedule_and_agenda
+from .projection import project_empire, project_schedule_and_agenda
 from .save_adapter import game_state_from_save
 from .savefile import find_bundled_save, read_save_fast
 from .views import empire_view, player_view, planet_view, state_view
@@ -352,8 +353,84 @@ class McpServer:
                 pending_actions=pend,
                 bridge_info=bi,
             )
+        if name == "get_unity_and_relics":
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            proj = project_empire(state, eid, knowledge=self.knowledge, audit_log=[])
+            return proj.get("unity_progression", {})
+        if name == "get_strategy_playbooks":
+            enabled = getattr(self.strategist, "playbooks_enabled", None) if self.strategist else None
+            return list_playbooks(enabled)
+        if name == "list_evolution_proposals":
+            if self.strategist is None or not hasattr(self.strategist, "evolution"):
+                return []
+            return self.strategist.evolution.list_proposals()
 
         # ---- Control tools (only when allow_control=True) ----
+        if name == "set_strategy_playbooks":
+            strat = self._require_control()
+            ids = [str(x) for x in (arguments.get("enabled_ids") or [])]
+            strat.playbooks_enabled = ids
+            if hasattr(strat, "persist_prefs"):
+                strat.persist_prefs()
+            return {"ok": True, **list_playbooks(strat.playbooks_enabled)}
+
+        if name == "activate_relic":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind="activate_relic",
+                payload={"relic": str(arguments["relic"])},
+                rationale=str(arguments.get("rationale") or "MCP activate relic"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"relic {arguments['relic']}", source="mcp")
+
+        if name == "ascend_planet":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind="ascend_planet",
+                planet_id=str(arguments["planet_id"]),
+                rationale=str(arguments.get("rationale") or "MCP ascend planet"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"ascend planet {arguments['planet_id']}", source="mcp")
+
+        if name == "set_situation_approach":
+            strat = self._require_control()
+            state = self._masked_state()
+            eid = str(arguments.get("empire_id") or state.player_id or "0")
+            act = Action(
+                turn=state.turn,
+                empire_id=eid,
+                kind="set_situation_approach",
+                payload={
+                    "situation_id": str(arguments["situation_id"]),
+                    "approach": str(arguments["approach"]),
+                },
+                rationale=str(arguments.get("rationale") or "MCP situation approach"),
+                actor="mcp_agent",
+            )
+            return strat.submit_action(act, summary=f"situation {arguments['situation_id']} -> {arguments['approach']}", source="mcp")
+
+        if name == "propose_self_evolution":
+            strat = self._require_control()
+            return strat.evolution.propose(
+                title=str(arguments["title"]),
+                diagnosis=str(arguments.get("diagnosis") or ""),
+                edits=list(arguments.get("edits") or []),
+                rationale=str(arguments.get("rationale") or ""),
+                pause_game=bool(arguments.get("pause_game", True)),
+                rebuild_target=str(arguments.get("rebuild_target") or "none"),
+                bridge=strat.bridge,
+            )
         if name == "set_governing_doctrine":
             strat = self._require_control()
             if "doctrine_text" in arguments:
@@ -737,11 +814,100 @@ class McpServer:
                     "additionalProperties": False,
                 },
             },
+            {
+                "name": "get_unity_and_relics",
+                "description": "Return player-visible adopted tradition trees, available next traditions, adoptable new trees, ascension perk slots and eligible perks, owned relics, leaders, factions, and monthly market orders.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"empire_id": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "get_strategy_playbooks",
+                "description": "List toggleable community Stellaris 4.x strategy playbook modules and which ones are enabled.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+            {
+                "name": "list_evolution_proposals",
+                "description": "List pending and historical self-evolution code proposals for this console.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
         ]
 
         if self.allow_control:
             tools.extend(
                 [
+                    {
+                        "name": "set_strategy_playbooks",
+                        "description": "Update which Stellaris strategy playbook modules are injected into the LLM.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"enabled_ids": {"type": "array", "items": {"type": "string"}}},
+                            "required": ["enabled_ids"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "activate_relic",
+                        "description": "Activate an owned relic via native CActivateRelicCommand.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "relic": {"type": "string"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["relic"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "ascend_planet",
+                        "description": "Increase a colony's planetary ascension tier via native CIncreasePlanetaryAscensionTierCommand.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "planet_id": {"type": "string"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["planet_id"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "set_situation_approach",
+                        "description": "Switch an active situation's approach via native CSetSituationApproachCommand.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "empire_id": {"type": "string"},
+                                "situation_id": {"type": "string"},
+                                "approach": {"type": "string"},
+                                "rationale": {"type": "string"},
+                            },
+                            "required": ["situation_id", "approach"],
+                            "additionalProperties": False,
+                        },
+                    },
+                    {
+                        "name": "propose_self_evolution",
+                        "description": "Submit a sandboxed self-evolution patch proposal (unified diff, pauses game if requested) awaiting explicit user approval.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string"},
+                                "diagnosis": {"type": "string"},
+                                "rationale": {"type": "string"},
+                                "pause_game": {"type": "boolean"},
+                                "rebuild_target": {"type": "string", "enum": ["none", "fastparse", "bridge", "app"]},
+                                "edits": {"type": "array", "items": {"type": "object"}},
+                            },
+                            "required": ["title", "diagnosis", "edits"],
+                            "additionalProperties": False,
+                        },
+                    },
                     {
                         "name": "set_governing_doctrine",
                         "description": "Update standing governing doctrine and approval mode (advise/semi_auto/full_auto).",

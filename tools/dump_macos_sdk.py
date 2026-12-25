@@ -68,6 +68,8 @@ TARGET_COMMANDS = [
     "CSetCouncilAgendaCommand",
     "CFinishAgendaCommand",
     "CEarlyFinishAgendaCommand",
+    "CActivateRelicCommand",
+    "CIncreasePlanetaryAscensionTierCommand",
 ]
 
 # Known verified engine globals & functions for Stellaris Corona Borealis v4.6.2 (9281) arm64
@@ -84,6 +86,7 @@ VERIFIED_GLOBALS = {
     "kColonyTypeDBPtr": 0x035AC550,
     "kTraditionDBPtr": 0x035AABC0,
     "kAscPerkDBPtr": 0x035AABD0,
+    "kDecisionDBPtr": 0x035AC548,
 }
 
 VERIFIED_FUNCTIONS = {
