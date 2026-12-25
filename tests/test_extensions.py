@@ -1474,5 +1474,200 @@ class P0P2RoadmapTest(unittest.TestCase):
         self.assertIn("__STELLARIS_NATIVE_HUD__", mm)
 
 
+class GeminiThoughtSigAndOrchWorkbenchTest(unittest.TestCase):
+    def test_gemini_thought_signature_roundtrip_and_coalescing(self) -> None:
+        captured: list[dict] = []
+
+        class MockGeminiHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D102
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured.append(payload)
+                if len(captured) == 1:
+                    resp = {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        {"thought": True, "text": "internal hidden thought"},
+                                        {
+                                            "functionCall": {
+                                                "id": "call_1",
+                                                "name": "get_live_clock_and_schedule",
+                                                "args": {},
+                                            },
+                                            "thoughtSignature": "sig_abc_123",
+                                        },
+                                        {
+                                            "functionCall": {
+                                                "id": "call_2",
+                                                "name": "get_resource_and_trade_safety",
+                                                "args": {"empire_id": "0"},
+                                            },
+                                            "thoughtSignature": "sig_def_456",
+                                        },
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                else:
+                    resp = {"candidates": [{"content": {"role": "model", "parts": [{"text": "Done!"}]}}]}
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockGeminiHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            gm = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url=f"http://127.0.0.1:{port}", api_key="test-key", model="gemini-2.5-flash"))
+            r1 = gm.chat([{"role": "user", "content": "Check status"}])
+            self.assertEqual(r1.content, "")  # thinking text excluded
+            self.assertEqual(len(r1.tool_calls), 2)
+            self.assertEqual(r1.tool_calls[0].thought_signature, "sig_abc_123")
+            self.assertEqual(r1.tool_calls[0].provider_call_id, "call_1")
+            self.assertIn("_gemini_parts", r1.raw_message)
+
+            # Follow-up echoes exact thoughtSignature & coalesces parallel tool results into ONE user turn
+            r2 = gm.chat([
+                {"role": "user", "content": "Check status"},
+                r1.raw_message,
+                {"role": "tool", "tool_call_id": "call_1", "gemini_call_id": "call_1", "name": "get_live_clock_and_schedule", "content": "{}"},
+                {"role": "tool", "tool_call_id": "call_2", "gemini_call_id": "call_2", "name": "get_resource_and_trade_safety", "content": "{}"},
+            ])
+            self.assertEqual(r2.content, "Done!")
+            sent_contents = captured[1]["contents"]
+            self.assertEqual(sent_contents[1]["role"], "model")
+            self.assertEqual(sent_contents[1]["parts"][1]["thoughtSignature"], "sig_abc_123")
+            self.assertEqual(sent_contents[2]["role"], "user")
+            self.assertEqual(len(sent_contents[2]["parts"]), 2)
+            self.assertIn("functionResponse", sent_contents[2]["parts"][0])
+            self.assertIn("functionResponse", sent_contents[2]["parts"][1])
+
+            # Legacy unsigned tool call history gets skip_thought_signature_validator fallback
+            gm.chat([
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "old_1", "type": "function", "function": {"name": "get_state", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "old_1", "name": "get_state", "content": "{}"},
+            ])
+            legacy_part = captured[2]["contents"][1]["parts"][0]
+            self.assertEqual(legacy_part["thoughtSignature"], "skip_thought_signature_validator")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_openai_strips_gemini_metadata_and_advisor_rolls_back_on_error(self) -> None:
+        captured_oa: list[dict] = []
+
+        class MockOAHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D102
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                captured_oa.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                raw = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockOAHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            oa = LLMClient(LLMConfig(preset="openai", provider="openai_compatible", base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-test", model="gpt-4.1-mini"))
+            oa.chat([
+                {"role": "user", "content": "Hello"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "_gemini_parts": [{"text": "secret"}],
+                    "tool_calls": [{"id": "c1", "type": "function", "thought_signature": "sig", "gemini_call_id": "g1", "function": {"name": "foo", "arguments": "{}"}}],
+                },
+                {"role": "tool", "tool_call_id": "c1", "gemini_call_id": "g1", "name": "foo", "content": "{}"},
+            ])
+            sent = captured_oa[0]["messages"]
+            self.assertNotIn("_gemini_parts", sent[1])
+            self.assertNotIn("thought_signature", sent[1]["tool_calls"][0])
+            self.assertNotIn("gemini_call_id", sent[1]["tool_calls"][0])
+            self.assertNotIn("gemini_call_id", sent[2])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # Advisor rolls back trailing user message on LLM exception & POST /api/chat/clear works
+        class FailingLLM:
+            config = LLMConfig(preset="gemini", provider="gemini", base_url="https://example.invalid", api_key="x", model="gemini-2.5-flash")
+
+            def chat(self, *args, **kwargs):
+                raise RuntimeError("boom 400")
+
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_clear_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        demo = build_demo_state()
+        demo.player_id = "technocracy"
+        bridge._state = demo
+        app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = FailingLLM()
+        with self.assertRaises(RuntimeError):
+            app.strategist.chat_and_act("Trigger failure")
+        self.assertEqual(app.strategist.chat_history, [])
+
+        app.strategist.chat_history.append({"role": "user", "content": "keep"})
+        server = create_server(app, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t2 = threading.Thread(target=server.serve_forever, daemon=True)
+        t2.start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/clear",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+            self.assertEqual(app.strategist.chat_history, [])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_orch_workbench_ui_and_bilingual_readmes(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        ui_dir = root / "src" / "stellaris_council" / "ui"
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        css = (ui_dir / "styles.css").read_text(encoding="utf-8").lower()
+        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        for marker in ("workspaceResizer", "cmdPaletteModal", "orchCanvasLayer", "layoutPresetSelect", "btnClearChat"):
+            self.assertIn(marker, html)
+        self.assertIn("sc_workbench_v1", app_js)
+        self.assertNotIn("#070b14", css)
+        self.assertNotIn("#050811", css)
+        self.assertNotIn("无身份剧透", html)
+
+        # Validate bilingual README cross-links
+        readme_en = (root / "README.md").read_text(encoding="utf-8")
+        readme_zh = (root / "README.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("README.zh-CN.md", readme_en)
+        self.assertIn("README.md", readme_zh)
+
+
 if __name__ == "__main__":
     unittest.main()

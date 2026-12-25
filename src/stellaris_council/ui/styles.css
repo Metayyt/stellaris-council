@@ -1,4 +1,5 @@
 :root {
+  --right-pane-width: 390px;
   --bg: #edf1f7;
   --surface: #ffffff;
   --surface-subtle: #f5f7fb;
@@ -216,12 +217,184 @@ code, pre {
 .galcom-actions, .fleet-toolbar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 
 .workspace {
-  display: grid; grid-template-columns: 1fr 375px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 6px var(--right-pane-width);
   height: calc(100vh - 96px); overflow: hidden;
+  transition: grid-template-columns 0.14s ease;
 }
+.workspace.resizing { transition: none; user-select: none; }
+.workspace.council-collapsed { grid-template-columns: minmax(0, 1fr) 0px 0px; }
+.workspace.council-collapsed .workspace-resizer,
+.workspace.council-collapsed .right-pane { display: none; }
 .has-banner .workspace { height: calc(100vh - 136px); }
 
-/* Compact Floating HUD Mode (?compact=1) */
+.workspace-resizer {
+  width: 6px; background: var(--bg); cursor: col-resize; position: relative;
+  border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+  transition: background 0.12s;
+}
+.workspace-resizer:hover, .workspace.resizing .workspace-resizer {
+  background: var(--accent-soft); border-color: var(--accent);
+}
+.workspace-resizer::after {
+  content: ""; position: absolute; left: 2px; top: 50%; transform: translateY(-50%);
+  width: 2px; height: 34px; border-radius: 2px; background: var(--border-strong);
+}
+
+.btn-cmd-trigger {
+  background: var(--surface-subtle); border-color: var(--border-strong);
+  font-weight: 600; color: var(--ink);
+}
+
+.center-pane {
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg); position: relative;
+}
+
+/* Orch-Style Free Draggable Floating Workbench Layer */
+.center-pane.orch-active .tabs,
+.center-pane.orch-active .tab-panel { display: none !important; }
+.center-pane.orch-active .orch-canvas-layer { display: flex !important; }
+
+.orch-canvas-layer {
+  flex: 1; position: relative; flex-direction: column; overflow: hidden;
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, rgba(29, 91, 214, 0.11) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.orch-windows-host { position: relative; flex: 1; overflow: hidden; }
+.orch-hint-pill {
+  position: absolute; left: 12px; top: 10px; z-index: 2;
+  background: rgba(255, 255, 255, 0.9); border: 1px solid var(--border);
+  border-radius: 999px; padding: 3px 10px; font-size: 11px; color: var(--ink-muted);
+  pointer-events: none; box-shadow: var(--shadow);
+}
+.orch-window {
+  position: absolute; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 12px; box-shadow: 0 10px 28px rgba(22, 32, 51, 0.12);
+  overflow: hidden; min-width: 240px; min-height: 110px;
+}
+.orch-window.focused {
+  border-color: var(--accent);
+  box-shadow: 0 14px 36px rgba(29, 91, 214, 0.16), 0 0 0 1px rgba(29, 91, 214, 0.25);
+}
+.orch-window.shaded { min-height: 36px !important; height: 36px !important; }
+.orch-window.shaded .orch-win-body,
+.orch-window.shaded .orch-resize-handle { display: none; }
+.orch-window.maximized {
+  left: 8px !important; top: 8px !important;
+  width: calc(100% - 16px) !important; height: calc(100% - 16px) !important;
+}
+.orch-win-header {
+  height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 8px 0 11px; background: var(--surface-subtle); border-bottom: 1px solid var(--border);
+  cursor: grab; user-select: none; gap: 6px;
+}
+.orch-win-header:active { cursor: grabbing; }
+.orch-win-title {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700;
+  color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.orch-win-grip { color: var(--ink-muted); font-size: 12px; letter-spacing: -1px; }
+.orch-win-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.orch-win-btn {
+  width: 22px; height: 22px; border-radius: 6px; border: 1px solid transparent;
+  background: transparent; color: var(--ink-muted); cursor: pointer; font-size: 12px;
+  display: inline-flex; align-items: center; justify-content: center; padding: 0;
+}
+.orch-win-btn:hover { background: var(--surface); border-color: var(--border-strong); color: var(--ink); }
+.orch-win-btn.close:hover { background: var(--crimson-soft); border-color: #fca5a5; color: var(--crimson); }
+.orch-win-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 10px;
+  display: flex; flex-direction: column; gap: 10px; background: var(--surface);
+}
+.orch-win-body.flush { padding: 0; gap: 0; overflow: hidden; }
+.orch-win-body .map-wrap { flex: 1; width: 100%; height: 100%; min-height: 180px; }
+.orch-win-body .card { box-shadow: none; }
+.orch-resize-handle {
+  position: absolute; right: 2px; bottom: 2px; width: 15px; height: 15px;
+  cursor: nwse-resize; z-index: 5;
+  background: linear-gradient(135deg, transparent 50%, var(--border-strong) 50%, var(--border-strong) 62%, transparent 62%, transparent 76%, var(--border-strong) 76%, var(--border-strong) 88%, transparent 88%);
+  border-bottom-right-radius: 8px;
+}
+
+.orch-dock {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: center;
+  gap: 6px; flex-wrap: wrap; padding: 7px 12px;
+  background: rgba(255, 255, 255, 0.94); border-top: 1px solid var(--border);
+  backdrop-filter: blur(8px); z-index: 4;
+}
+.orch-dock-item {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+  border-radius: 999px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  background: var(--surface-subtle); border: 1px solid var(--border-strong); color: var(--ink-muted);
+  transition: all 0.12s;
+}
+.orch-dock-item:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.orch-dock-item.open {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+}
+
+/* Subtle drag-to-reorder grip & pop-out button on standard tab cards */
+.card-tools { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.card-grip {
+  cursor: grab; color: var(--ink-muted); font-size: 12px; padding: 0 3px;
+  opacity: 0.45; user-select: none; border-radius: 4px;
+}
+.card:hover .card-grip { opacity: 0.95; }
+.card.dragging-card { opacity: 0.45; border-style: dashed; border-color: var(--accent); }
+.card.drop-target { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card-popout-btn {
+  opacity: 0.55; padding: 1px 5px; font-size: 10.5px; border-radius: 5px;
+  border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-muted);
+  cursor: pointer;
+}
+.card:hover .card-popout-btn { opacity: 1; }
+.card-popout-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.orch-slot-placeholder {
+  border: 1px dashed var(--border-strong); border-radius: 9px; padding: 14px;
+  background: var(--surface-subtle); color: var(--ink-muted); font-size: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+
+/* Spotlight Command Palette */
+.cmd-palette-modal { align-items: flex-start; padding-top: 10vh; z-index: 80; }
+.cmd-palette-card {
+  width: 580px; max-width: 92vw; background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(22, 32, 51, 0.24); overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.cmd-palette-input-wrap {
+  display: flex; align-items: center; gap: 9px; padding: 12px 14px;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.cmd-palette-icon { font-size: 15px; font-weight: 700; color: var(--accent); }
+#cmdPaletteInput {
+  flex: 1; border: none; outline: none; font-size: 14px; color: var(--ink);
+  background: transparent; font-family: inherit;
+}
+.cmd-kbd {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10.5px;
+  padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border-strong);
+  background: var(--surface-subtle); color: var(--ink-muted);
+}
+.cmd-palette-list { max-height: 390px; overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.cmd-group-label {
+  font-size: 10.5px; font-weight: 700; color: var(--ink-muted);
+  padding: 7px 10px 3px 10px;
+}
+.cmd-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 12.5px;
+  color: var(--ink); border: 1px solid transparent;
+}
+.cmd-item:hover, .cmd-item.selected {
+  background: var(--accent-soft); border-color: #bfdbfe; color: var(--accent);
+}
+.cmd-item-hint { font-size: 11px; color: var(--ink-muted); }
+
+/* compact-hud styles above */
 .astrolabe-sm { width: 22px; height: 22px; border-radius: 6px; }
 .astrolabe-sm::after { inset: 5px; }
 body.compact-mode { background: var(--bg); overflow: hidden; }
@@ -266,10 +439,7 @@ body.compact-mode .compact-hud { display: flex !important; }
   box-shadow: var(--shadow);
 }
 
-.center-pane {
-  display: flex; flex-direction: column; overflow: hidden;
-  border-right: 1px solid var(--border); background: var(--bg);
-}
+/* legacy center-pane replaced above */
 
 .tabs {
   display: flex; background: var(--surface); border-bottom: 1px solid var(--border);

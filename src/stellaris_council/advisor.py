@@ -464,6 +464,9 @@ class EmpireStrategist:
         self.pending_actions: Dict[str, PendingAction] = {}
         self.chat_history: List[Dict[str, str]] = []
 
+    def clear_chat_history(self) -> None:
+        self.chat_history.clear()
+
     def persist_prefs(self) -> None:
         save_council_prefs(
             {
@@ -1014,43 +1017,50 @@ class EmpireStrategist:
             messages.append(h)
 
         final_text = ""
-        for _ in range(max_steps):
-            resp = client.chat(messages, tools=STRATEGIST_TOOLS)
-            if not resp.tool_calls:
-                final_text = resp.content or "已完成分析。"
-                break
+        user_msg_ref = self.chat_history[-1] if self.chat_history else None
+        try:
+            for _ in range(max_steps):
+                resp = client.chat(messages, tools=STRATEGIST_TOOLS)
+                if not resp.tool_calls:
+                    final_text = resp.content or "已完成分析。"
+                    break
 
-            messages.append(resp.raw_message or {"role": "assistant", "content": resp.content})
-            for tc in resp.tool_calls:
-                result, acts = self._run_tool(tc.name, tc.arguments, eid)
-                action_results.extend(acts)
-                tool_traces.append(
-                    {
-                        "tool": tc.name,
-                        "args": tc.arguments,
-                        "summary": _summarize_tool_result(tc.name, result),
-                    }
-                )
-                tool_text = json.dumps(result, ensure_ascii=False)[:6000]
-                try:
-                    cur_raw = self._read_shared()
-                    cur_masked = apply_fog_of_war(cur_raw, cur_raw.player_id)
-                    att = build_attention_snapshot(cur_masked, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
-                    note = format_attention_note(att)
-                    if note:
-                        tool_text = f"{tool_text}\n\n{note}"
-                except Exception:
-                    pass
-                messages.append(
-                    {
+                messages.append(resp.raw_message or {"role": "assistant", "content": resp.content})
+                for tc in resp.tool_calls:
+                    result, acts = self._run_tool(tc.name, tc.arguments, eid)
+                    action_results.extend(acts)
+                    tool_traces.append(
+                        {
+                            "tool": tc.name,
+                            "args": tc.arguments,
+                            "summary": _summarize_tool_result(tc.name, result),
+                        }
+                    )
+                    tool_text = json.dumps(result, ensure_ascii=False)[:6000]
+                    try:
+                        cur_raw = self._read_shared()
+                        cur_masked = apply_fog_of_war(cur_raw, cur_raw.player_id)
+                        att = build_attention_snapshot(cur_masked, self.bridge, knowledge=self.knowledge, guard=self.guard, empire_id=eid)
+                        note = format_attention_note(att)
+                        if note:
+                            tool_text = f"{tool_text}\n\n{note}"
+                    except Exception:
+                        pass
+                    tool_msg: Dict[str, Any] = {
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "name": tc.name,
                         "content": tool_text,
                     }
-                )
-        else:
-            final_text = "已达到本轮最大工具调用步数，请查看上方工具轨迹与待确认动作。"
+                    if getattr(tc, "provider_call_id", ""):
+                        tool_msg["gemini_call_id"] = tc.provider_call_id
+                    messages.append(tool_msg)
+            else:
+                final_text = "已达到本轮最大工具调用步数，请查看上方工具轨迹与待确认动作。"
+        except Exception:
+            if user_msg_ref is not None and self.chat_history and self.chat_history[-1] is user_msg_ref:
+                self.chat_history.pop()
+            raise
 
         self.chat_history.append({"role": "assistant", "content": final_text})
         return {

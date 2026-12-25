@@ -871,6 +871,10 @@ def create_server(
                     pid = str(body.get("id") or "")
                     self._send_json(app.strategist.evolution.rollback(pid))
 
+                elif path == "/api/chat/clear":
+                    app.strategist.clear_chat_history()
+                    self._send_json({"ok": True})
+
                 elif path == "/api/chat":
                     msg = str(body.get("message") or "").strip()
                     if not msg:

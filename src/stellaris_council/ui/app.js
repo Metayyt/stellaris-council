@@ -2038,10 +2038,711 @@
     }
   };
 
+  // ---------------- Orch-Style Workbench, Resizer, Drag Cards & Cmd+K Palette ----------------
+  const WORKBENCH_STORAGE_KEY = "sc_workbench_v1";
+  const DEFAULT_RIGHT_WIDTH = 390;
+
+  function defaultOrchPanels() {
+    return {
+      map: { visible: true, x: 14, y: 42, w: 560, h: 420, z: 12, shaded: false, maximized: false },
+      clock: { visible: true, x: 588, y: 42, w: 380, h: 255, z: 14, shaded: false, maximized: false },
+      military: { visible: true, x: 588, y: 310, w: 380, h: 280, z: 11, shaded: false, maximized: false },
+      deltas: { visible: true, x: 14, y: 476, w: 560, h: 170, z: 10, shaded: false, maximized: false },
+      economy: { visible: false, x: 64, y: 66, w: 500, h: 360, z: 15, shaded: false, maximized: false },
+      governance: { visible: false, x: 108, y: 80, w: 560, h: 420, z: 16, shaded: false, maximized: false },
+      diplomacy: { visible: false, x: 140, y: 92, w: 540, h: 400, z: 17, shaded: false, maximized: false },
+      playbooks: { visible: false, x: 172, y: 104, w: 520, h: 380, z: 18, shaded: false, maximized: false },
+    };
+  }
+
+  function loadWorkbenchState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(WORKBENCH_STORAGE_KEY) || "null");
+      if (raw && typeof raw === "object") {
+        return {
+          preset: ["standard", "orch", "map_focus", "war_room"].includes(raw.preset) ? raw.preset : "standard",
+          rightWidth: Math.max(280, Math.min(680, Number(raw.rightWidth) || DEFAULT_RIGHT_WIDTH)),
+          councilCollapsed: Boolean(raw.councilCollapsed),
+          panels: Object.assign(defaultOrchPanels(), raw.panels || {}),
+          cardOrder: (raw.cardOrder && typeof raw.cardOrder === "object") ? raw.cardOrder : {},
+        };
+      }
+    } catch {}
+    return {
+      preset: "standard",
+      rightWidth: DEFAULT_RIGHT_WIDTH,
+      councilCollapsed: false,
+      panels: defaultOrchPanels(),
+      cardOrder: {},
+    };
+  }
+
+  const wb = loadWorkbenchState();
+  let topZ = 30;
+  // Map of panelId -> array of { node, placeholder }
+  const mountedNodes = new Map();
+  let cmdFiltered = [];
+  let cmdSelectedIdx = 0;
+
+  function saveWorkbenchState() {
+    try {
+      localStorage.setItem(WORKBENCH_STORAGE_KEY, JSON.stringify(wb));
+    } catch {}
+  }
+
+  function applySplitState() {
+    const ws = document.querySelector(".workspace");
+    if (!ws) return;
+    document.documentElement.style.setProperty("--right-pane-width", `${wb.rightWidth}px`);
+    ws.classList.toggle("council-collapsed", Boolean(wb.councilCollapsed));
+    const tog = $("btnToggleCouncil");
+    if (tog) tog.classList.toggle("btn-primary", !wb.councilCollapsed);
+    setTimeout(() => drawGalaxy(), 40);
+  }
+
+  function collectPanelSourceNodes(panelId) {
+    if (panelId === "map") {
+      const wrap = document.querySelector("#tab-map .map-wrap");
+      return wrap ? [wrap] : [];
+    }
+    if (panelId === "clock") {
+      return [$("#scheduleClockBanner"), $("#schedLiveEventsWrapper")].filter(Boolean);
+    }
+    if (panelId === "deltas") {
+      const el = $("#schedDeltasList")?.closest(".card");
+      return el ? [el] : [];
+    }
+    if (panelId === "economy") {
+      return Array.from(document.querySelectorAll("#tab-economy > :not(.voice-bar)"));
+    }
+    if (panelId === "governance") {
+      return Array.from(document.querySelectorAll("#tab-governance > :not(.voice-bar)"));
+    }
+    if (panelId === "military") {
+      return Array.from(document.querySelectorAll("#tab-military > :not(.voice-bar)"));
+    }
+    if (panelId === "diplomacy") {
+      return Array.from(document.querySelectorAll("#tab-ai > :not(.voice-bar)"));
+    }
+    if (panelId === "playbooks") {
+      return Array.from(document.querySelectorAll("#tab-playbooks > :not(.voice-bar)"));
+    }
+    return [];
+  }
+
+  function restorePanelNodes(panelId) {
+    const list = mountedNodes.get(panelId);
+    if (!list) return;
+    for (const item of list) {
+      if (item.placeholder && item.placeholder.parentNode) {
+        item.placeholder.parentNode.insertBefore(item.node, item.placeholder);
+        item.placeholder.remove();
+      }
+    }
+    mountedNodes.delete(panelId);
+  }
+
+  function restoreAllPanelNodes() {
+    for (const pid of Array.from(mountedNodes.keys())) {
+      restorePanelNodes(pid);
+    }
+  }
+
+  function refreshDataForPanel(panelId) {
+    if (panelId === "map") setTimeout(drawGalaxy, 30);
+    if (panelId === "clock") { loadSchedule(); loadActiveEvents(); }
+    if (panelId === "deltas") loadDeltas();
+    if (panelId === "military") loadFleetsWars();
+    if (panelId === "diplomacy") { loadAiEmpires(); loadGalacticCommunity(); loadDiplomacy(); }
+    if (panelId === "playbooks") loadPlaybooks();
+  }
+
+  function clampPanelRect(rect) {
+    const host = $("orchWindowsHost");
+    const hw = host ? Math.max(400, host.clientWidth) : 960;
+    const hh = host ? Math.max(300, host.clientHeight) : 640;
+    const w = Math.max(240, Math.min(hw - 12, Number(rect.w) || 440));
+    const h = rect.shaded ? Math.max(180, Number(rect.h) || 300) : Math.max(120, Math.min(hh - 12, Number(rect.h) || 300));
+    const x = Math.max(0, Math.min(hw - Math.min(w, 120), Number(rect.x) || 12));
+    const y = Math.max(0, Math.min(hh - 40, Number(rect.y) || 12));
+    return { x, y, w, h };
+  }
+
+  function raiseOrchWindow(winEl, panelId) {
+    topZ += 1;
+    winEl.style.zIndex = String(topZ);
+    if (wb.panels[panelId]) wb.panels[panelId].z = topZ;
+    document.querySelectorAll(".orch-window").forEach((el) => el.classList.remove("focused"));
+    winEl.classList.add("focused");
+  }
+
+  function panelTitle(panelId) {
+    const map = {
+      map: "panel_map",
+      clock: "panel_clock",
+      economy: "panel_economy",
+      governance: "panel_governance",
+      military: "panel_military",
+      diplomacy: "panel_diplomacy",
+      deltas: "panel_deltas",
+      playbooks: "panel_playbooks",
+    };
+    return t(map[panelId] || panelId, panelId);
+  }
+
+  function renderOrchDock() {
+    const dock = $("orchModuleDock");
+    if (!dock) return;
+    const order = ["map", "clock", "economy", "governance", "military", "diplomacy", "deltas", "playbooks"];
+    dock.innerHTML = `<span class="muted" style="margin:0 4px 0 0;font-size:11px;font-weight:600;">${escapeHtml(t("orch_dock_label", "Dock"))}</span>` +
+      order.map((pid) => {
+        const open = Boolean(wb.panels[pid]?.visible);
+        return `<button type="button" class="orch-dock-item ${open ? "open" : ""}" data-dock-panel="${pid}">${open ? "● " : "+ "}${escapeHtml(panelTitle(pid))}</button>`;
+      }).join("");
+    dock.querySelectorAll("[data-dock-panel]").forEach((btn) => {
+      btn.onclick = () => {
+        const pid = btn.dataset.dockPanel;
+        if (!wb.panels[pid]) wb.panels[pid] = defaultOrchPanels()[pid];
+        wb.panels[pid].visible = !wb.panels[pid].visible;
+        if (wb.panels[pid].visible) wb.panels[pid].shaded = false;
+        saveWorkbenchState();
+        renderOrchWorkspace();
+        if (wb.panels[pid].visible) refreshDataForPanel(pid);
+      };
+    });
+  }
+
+  function makeWindowInteractive(winEl, panelId, bodyEl) {
+    const header = winEl.querySelector(".orch-win-header");
+    const grip = winEl.querySelector(".orch-resize-handle");
+    winEl.addEventListener("pointerdown", () => raiseOrchWindow(winEl, panelId));
+
+    header.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      if (wb.panels[panelId].maximized) return;
+      e.preventDefault();
+      raiseOrchWindow(winEl, panelId);
+      header.setPointerCapture?.(e.pointerId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const initLeft = parseFloat(winEl.style.left) || 0;
+      const initTop = parseFloat(winEl.style.top) || 0;
+
+      const onMove = (mv) => {
+        const host = $("orchWindowsHost");
+        const hw = host ? host.clientWidth : 960;
+        const hh = host ? host.clientHeight : 640;
+        const nx = Math.max(0, Math.min(hw - 100, initLeft + (mv.clientX - startX)));
+        const ny = Math.max(0, Math.min(hh - 36, initTop + (mv.clientY - startY)));
+        winEl.style.left = `${Math.round(nx)}px`;
+        winEl.style.top = `${Math.round(ny)}px`;
+        wb.panels[panelId].x = Math.round(nx);
+        wb.panels[panelId].y = Math.round(ny);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        saveWorkbenchState();
+        if (panelId === "map") drawGalaxy();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
+    grip.addEventListener("pointerdown", (e) => {
+      if (wb.panels[panelId].maximized || wb.panels[panelId].shaded) return;
+      e.preventDefault();
+      e.stopPropagation();
+      raiseOrchWindow(winEl, panelId);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const initW = winEl.offsetWidth;
+      const initH = winEl.offsetHeight;
+      const onMove = (mv) => {
+        const nw = Math.max(240, initW + (mv.clientX - startX));
+        const nh = Math.max(120, initH + (mv.clientY - startY));
+        winEl.style.width = `${Math.round(nw)}px`;
+        winEl.style.height = `${Math.round(nh)}px`;
+        wb.panels[panelId].w = Math.round(nw);
+        wb.panels[panelId].h = Math.round(nh);
+        if (panelId === "map") drawGalaxy();
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        saveWorkbenchState();
+        if (panelId === "map") drawGalaxy();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
+    // Double-click header toggles shade
+    header.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      wb.panels[panelId].shaded = !wb.panels[panelId].shaded;
+      winEl.classList.toggle("shaded", wb.panels[panelId].shaded);
+      saveWorkbenchState();
+      if (!wb.panels[panelId].shaded && panelId === "map") setTimeout(drawGalaxy, 20);
+    });
+
+    winEl.querySelector("[data-act='shade']").onclick = (e) => {
+      e.stopPropagation();
+      wb.panels[panelId].shaded = !wb.panels[panelId].shaded;
+      winEl.classList.toggle("shaded", wb.panels[panelId].shaded);
+      saveWorkbenchState();
+      if (!wb.panels[panelId].shaded && panelId === "map") setTimeout(drawGalaxy, 20);
+    };
+    winEl.querySelector("[data-act='max']").onclick = (e) => {
+      e.stopPropagation();
+      wb.panels[panelId].maximized = !wb.panels[panelId].maximized;
+      winEl.classList.toggle("maximized", wb.panels[panelId].maximized);
+      saveWorkbenchState();
+      if (panelId === "map") setTimeout(drawGalaxy, 30);
+    };
+    winEl.querySelector("[data-act='close']").onclick = (e) => {
+      e.stopPropagation();
+      wb.panels[panelId].visible = false;
+      restorePanelNodes(panelId);
+      winEl.remove();
+      saveWorkbenchState();
+      renderOrchDock();
+    };
+    void bodyEl;
+  }
+
+  function renderOrchWorkspace() {
+    const center = document.querySelector(".center-pane");
+    const host = $("orchWindowsHost");
+    if (!center || !host) return;
+    const active = wb.preset !== "standard";
+    center.classList.toggle("orch-active", active);
+    restoreAllPanelNodes();
+    host.innerHTML = "";
+    if (!active) {
+      if (state.activeTab === "map") setTimeout(drawGalaxy, 30);
+      return;
+    }
+
+    const panelIds = Object.keys(wb.panels).filter((pid) => wb.panels[pid]?.visible);
+    for (const pid of panelIds) {
+      const cfg = wb.panels[pid];
+      const nodes = collectPanelSourceNodes(pid);
+      if (!nodes.length) continue;
+      const rect = clampPanelRect(cfg);
+      const winEl = document.createElement("div");
+      winEl.className = "orch-window" + (cfg.shaded ? " shaded" : "") + (cfg.maximized ? " maximized" : "");
+      winEl.dataset.panelId = pid;
+      winEl.style.left = `${rect.x}px`;
+      winEl.style.top = `${rect.y}px`;
+      winEl.style.width = `${rect.w}px`;
+      winEl.style.height = `${rect.h}px`;
+      winEl.style.zIndex = String(cfg.z || 10);
+      topZ = Math.max(topZ, Number(cfg.z) || 10);
+
+      winEl.innerHTML = `
+        <div class="orch-win-header">
+          <div class="orch-win-title"><span class="orch-win-grip">⋮⋮</span><span>${escapeHtml(panelTitle(pid))}</span></div>
+          <div class="orch-win-actions">
+            <button type="button" class="orch-win-btn" data-act="shade" title="Collapse">−</button>
+            <button type="button" class="orch-win-btn" data-act="max" title="Maximize">□</button>
+            <button type="button" class="orch-win-btn close" data-act="close" title="Close">×</button>
+          </div>
+        </div>
+        <div class="orch-win-body ${pid === "map" ? "flush" : ""}"></div>
+        <div class="orch-resize-handle"></div>
+      `;
+      const bodyEl = winEl.querySelector(".orch-win-body");
+      const saved = [];
+      for (const node of nodes) {
+        const ph = document.createElement("div");
+        ph.className = "orch-slot-placeholder hidden";
+        ph.dataset.orchHome = pid;
+        if (node.parentNode) {
+          node.parentNode.insertBefore(ph, node);
+          bodyEl.appendChild(node);
+          saved.push({ node, placeholder: ph });
+        }
+      }
+      mountedNodes.set(pid, saved);
+      host.appendChild(winEl);
+      makeWindowInteractive(winEl, pid, bodyEl);
+    }
+    renderOrchDock();
+    setTimeout(() => {
+      for (const pid of panelIds) refreshDataForPanel(pid);
+    }, 40);
+  }
+
+  function applyLayoutPreset(presetName, resetRects = true) {
+    wb.preset = ["standard", "orch", "map_focus", "war_room"].includes(presetName) ? presetName : "standard";
+    const sel = $("layoutPresetSelect");
+    if (sel) sel.value = wb.preset;
+
+    if (resetRects) {
+      const host = $("orchWindowsHost");
+      const center = document.querySelector(".center-pane");
+      const hw = Math.max(760, (center?.clientWidth || window.innerWidth - wb.rightWidth) - 12);
+      const hh = Math.max(520, (center?.clientHeight || window.innerHeight - 136) - 48);
+      const base = defaultOrchPanels();
+
+      if (wb.preset === "orch") {
+        const lw = Math.round(hw * 0.56);
+        const rw = Math.max(280, hw - lw - 28);
+        base.map = { visible: true, x: 10, y: 38, w: lw, h: Math.round(hh * 0.62), z: 12, shaded: false, maximized: false };
+        base.clock = { visible: true, x: lw + 20, y: 38, w: rw, h: Math.round(hh * 0.44), z: 14, shaded: false, maximized: false };
+        base.military = { visible: true, x: lw + 20, y: Math.round(hh * 0.44) + 48, w: rw, h: Math.max(180, hh - Math.round(hh * 0.44) - 56), z: 11, shaded: false, maximized: false };
+        base.deltas = { visible: true, x: 10, y: Math.round(hh * 0.62) + 48, w: lw, h: Math.max(140, hh - Math.round(hh * 0.62) - 56), z: 10, shaded: false, maximized: false };
+      } else if (wb.preset === "map_focus") {
+        Object.keys(base).forEach((k) => { base[k].visible = false; });
+        base.map = { visible: true, x: 6, y: 6, w: hw - 8, h: hh - 12, z: 10, shaded: false, maximized: false };
+        base.clock = { visible: true, x: hw - 360, y: 18, w: 340, h: 250, z: 20, shaded: false, maximized: false };
+      } else if (wb.preset === "war_room") {
+        Object.keys(base).forEach((k) => { base[k].visible = false; });
+        const lw = Math.round(hw * 0.52);
+        const rw = Math.max(300, hw - lw - 26);
+        base.map = { visible: true, x: 8, y: 36, w: lw, h: hh - 46, z: 11, shaded: false, maximized: false };
+        base.military = { visible: true, x: lw + 18, y: 36, w: rw, h: Math.round((hh - 54) * 0.58), z: 12, shaded: false, maximized: false };
+        base.clock = { visible: true, x: lw + 18, y: Math.round((hh - 54) * 0.58) + 46, w: rw, h: Math.max(160, hh - Math.round((hh - 54) * 0.58) - 56), z: 13, shaded: false, maximized: false };
+      }
+      wb.panels = base;
+    }
+
+    saveWorkbenchState();
+    applySplitState();
+    renderOrchWorkspace();
+  }
+
+  function popOutModule(panelId) {
+    if (wb.preset === "standard") {
+      applyLayoutPreset("orch", false);
+    }
+    if (!wb.panels[panelId]) wb.panels[panelId] = defaultOrchPanels()[panelId];
+    wb.panels[panelId].visible = true;
+    wb.panels[panelId].shaded = false;
+    wb.panels[panelId].z = ++topZ;
+    saveWorkbenchState();
+    renderOrchWorkspace();
+  }
+
+  function initWorkspaceResizer() {
+    const resizer = $("workspaceResizer");
+    const ws = document.querySelector(".workspace");
+    if (!resizer || !ws) return;
+    resizer.addEventListener("pointerdown", (e) => {
+      if (wb.councilCollapsed) return;
+      e.preventDefault();
+      ws.classList.add("resizing");
+      const startX = e.clientX;
+      const startW = wb.rightWidth;
+      const onMove = (mv) => {
+        const nextW = Math.max(280, Math.min(680, startW + (startX - mv.clientX)));
+        wb.rightWidth = Math.round(nextW);
+        document.documentElement.style.setProperty("--right-pane-width", `${wb.rightWidth}px`);
+        if (state.activeTab === "map" || wb.preset !== "standard") drawGalaxy();
+      };
+      const onUp = () => {
+        ws.classList.remove("resizing");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        saveWorkbenchState();
+        drawGalaxy();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    resizer.addEventListener("dblclick", () => {
+      wb.rightWidth = DEFAULT_RIGHT_WIDTH;
+      saveWorkbenchState();
+      applySplitState();
+    });
+  }
+
+  // Drag-to-reorder & Pop-out grips on top-level tab cards
+  function initCardReorderAndPopout() {
+    const tabPanelIds = ["launcher", "schedule", "economy", "governance", "military", "events", "ai", "playbooks", "evolve"];
+    const tabToOrchPanel = {
+      schedule: "clock",
+      economy: "economy",
+      governance: "governance",
+      military: "military",
+      ai: "diplomacy",
+      playbooks: "playbooks",
+    };
+
+    tabPanelIds.forEach((tabKey) => {
+      const container = $(`tab-${tabKey}`);
+      if (!container) return;
+      const cards = Array.from(container.children).filter((el) => el.classList.contains("card") && !el.classList.contains("clock-banner"));
+      cards.forEach((card, idx) => {
+        if (!card.dataset.cardKey) card.dataset.cardKey = card.id || `${tabKey}_card_${idx}`;
+        const h3 = card.querySelector("h3");
+        if (!h3 || card.querySelector(".card-grip")) return;
+        const tools = document.createElement("span");
+        tools.className = "card-tools";
+        const grip = document.createElement("span");
+        grip.className = "card-grip";
+        grip.textContent = "⋮⋮";
+        grip.title = "Drag to reorder";
+        tools.appendChild(grip);
+        if (tabToOrchPanel[tabKey]) {
+          const popBtn = document.createElement("button");
+          popBtn.type = "button";
+          popBtn.className = "card-popout-btn";
+          popBtn.textContent = "⤢";
+          popBtn.title = t("pop_out", "Float");
+          popBtn.onclick = (e) => { e.stopPropagation(); popOutModule(tabToOrchPanel[tabKey]); };
+          tools.appendChild(popBtn);
+        }
+        const headerRow = h3.parentElement;
+        if (headerRow && headerRow.classList.contains("row-between")) {
+          headerRow.appendChild(tools);
+        } else {
+          h3.style.display = "flex";
+          h3.style.alignItems = "center";
+          h3.appendChild(tools);
+        }
+        card.draggable = true;
+        card.addEventListener("dragstart", (e) => {
+          if (!e.target.classList.contains("card")) return;
+          card.classList.add("dragging-card");
+          e.dataTransfer?.setData("text/plain", card.dataset.cardKey);
+        });
+        card.addEventListener("dragend", () => {
+          card.classList.remove("dragging-card");
+          container.querySelectorAll(".drop-target").forEach((el) => el.classList.remove("drop-target"));
+        });
+        card.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          if (!card.classList.contains("dragging-card")) card.classList.add("drop-target");
+        });
+        card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
+        card.addEventListener("drop", (e) => {
+          e.preventDefault();
+          card.classList.remove("drop-target");
+          const dragging = container.querySelector(".dragging-card");
+          if (!dragging || dragging === card) return;
+          const allCards = Array.from(container.children).filter((el) => el.dataset.cardKey);
+          const di = allCards.indexOf(dragging);
+          const ti = allCards.indexOf(card);
+          if (di < ti) container.insertBefore(dragging, card.nextSibling);
+          else container.insertBefore(dragging, card);
+          wb.cardOrder[tabKey] = Array.from(container.children)
+            .filter((el) => el.dataset.cardKey)
+            .map((el) => el.dataset.cardKey);
+          saveWorkbenchState();
+        });
+      });
+
+      // Restore saved card order
+      const savedOrder = wb.cardOrder[tabKey];
+      if (Array.isArray(savedOrder) && savedOrder.length) {
+        const byKey = new Map();
+        Array.from(container.children).forEach((el) => {
+          if (el.dataset.cardKey) byKey.set(el.dataset.cardKey, el);
+        });
+        savedOrder.forEach((k) => {
+          const el = byKey.get(k);
+          if (el) container.appendChild(el);
+        });
+      }
+    });
+  }
+
+  // ---------------- Spotlight Command Palette (Cmd+K / Ctrl+K) ----------------
+  function buildCommandItems() {
+    const items = [];
+    const gLayout = t("cmd_group_layout", "Layouts");
+    const gTabs = t("cmd_group_tabs", "Modules");
+    const gGame = t("cmd_group_game", "Game");
+    const gEnt = t("cmd_group_entities", "Entities");
+
+    [
+      ["standard", t("layout_standard", "Standard")],
+      ["orch", t("layout_orch", "Free Canvas (Orch)")],
+      ["map_focus", t("layout_map_focus", "Map Focus")],
+      ["war_room", t("layout_war_room", "War Room")],
+    ].forEach(([id, label]) => {
+      items.push({ group: gLayout, label, hint: "layout", run: () => applyLayoutPreset(id, true) });
+    });
+    items.push({
+      group: gLayout,
+      label: t("toggle_council", "Toggle Council Sidebar"),
+      hint: "⌘\\",
+      run: () => { wb.councilCollapsed = !wb.councilCollapsed; saveWorkbenchState(); applySplitState(); },
+    });
+    items.push({
+      group: gLayout,
+      label: t("reset_layout", "Reset Layout"),
+      hint: "reset",
+      run: () => { localStorage.removeItem(WORKBENCH_STORAGE_KEY); wb.rightWidth = DEFAULT_RIGHT_WIDTH; wb.councilCollapsed = false; wb.cardOrder = {}; applyLayoutPreset("standard", true); },
+    });
+    if (window.__STELLARIS_NATIVE_HUD__ && window.webkit?.messageHandlers?.windowMode) {
+      items.push({
+        group: gLayout,
+        label: t("compact_hud", "Compact HUD"),
+        hint: "⌘⇧H",
+        run: () => window.webkit.messageHandlers.windowMode.postMessage({ action: "toggleCompact" }),
+      });
+    }
+
+    document.querySelectorAll(".tab[data-tab]").forEach((btn) => {
+      items.push({
+        group: gTabs,
+        label: btn.textContent.trim(),
+        hint: "tab",
+        run: () => {
+          if (wb.preset !== "standard") applyLayoutPreset("standard", false);
+          switchTab(btn.dataset.tab);
+        },
+      });
+    });
+
+    items.push(
+      { group: gGame, label: t("pause", "Pause"), hint: "Space", run: () => $("btnPause")?.click() },
+      { group: gGame, label: t("resume", "Resume"), hint: "Space", run: () => $("btnResume")?.click() },
+      { group: gGame, label: t("sync_snapshot", "Sync Snapshot"), hint: "sync", run: () => $("btnSync")?.click() },
+      { group: gGame, label: t("run_7d", "+7d"), hint: "run_until", run: () => $("btnRun7d")?.click() },
+      { group: gGame, label: t("run_30d", "+30d"), hint: "run_until", run: () => $("btnRun30d")?.click() },
+      { group: gGame, label: t("run_next_event", "Next Event"), hint: "run_until", run: () => $("btnRunNextEvent")?.click() },
+      { group: gGame, label: t("open_launcher", "Open Paradox Launcher"), hint: "⌘L", run: () => $("btnOpenLauncher")?.click() },
+      { group: gGame, label: t("llm_settings", "LLM Settings"), hint: "API", run: openLlmModal },
+      { group: gGame, label: t("mcp_setup", "MCP Setup"), hint: "MCP", run: openMcpModal },
+      { group: gGame, label: t("clear_chat", "Clear Chat"), hint: "reset", run: () => $("btnClearChat")?.click() },
+      { group: gGame, label: "中文 / English", hint: "i18n", run: () => { const next = state.uiLang === "zh-CN" ? "en-US" : "zh-CN"; $("langSelect").value = next; $("langSelect").dispatchEvent(new Event("change")); } },
+    );
+
+    const fleets = state.fleetsWars?.fleets || [];
+    fleets.slice(0, 12).forEach((f) => {
+      items.push({
+        group: gEnt,
+        label: `Fleet: ${f.name || f.id}`,
+        hint: "military",
+        run: () => { if (wb.preset !== "standard") applyLayoutPreset("standard", false); switchTab("military"); },
+      });
+    });
+    return items;
+  }
+
+  function renderCmdPalette(query) {
+    const list = $("cmdPaletteList");
+    if (!list) return;
+    const q = (query || "").trim().toLowerCase();
+    const all = buildCommandItems();
+    cmdFiltered = q ? all.filter((it) => `${it.group} ${it.label} ${it.hint}`.toLowerCase().includes(q)) : all;
+    cmdSelectedIdx = Math.min(cmdSelectedIdx, Math.max(0, cmdFiltered.length - 1));
+    if (!cmdFiltered.length) {
+      list.innerHTML = `<div class="muted" style="padding:14px;text-align:center;">${escapeHtml(t("cmd_empty", "No matching commands."))}</div>`;
+      return;
+    }
+    let lastGroup = "";
+    list.innerHTML = cmdFiltered.map((it, idx) => {
+      const gh = it.group !== lastGroup ? `<div class="cmd-group-label">${escapeHtml(it.group)}</div>` : "";
+      lastGroup = it.group;
+      return `${gh}<div class="cmd-item ${idx === cmdSelectedIdx ? "selected" : ""}" data-cmd-idx="${idx}"><span>${escapeHtml(it.label)}</span><span class="cmd-item-hint">${escapeHtml(it.hint)}</span></div>`;
+    }).join("");
+    list.querySelectorAll("[data-cmd-idx]").forEach((row) => {
+      row.onclick = () => {
+        const it = cmdFiltered[Number(row.dataset.cmdIdx)];
+        closeCmdPalette();
+        if (it) it.run();
+      };
+    });
+  }
+
+  function openCmdPalette() {
+    const modal = $("cmdPaletteModal");
+    const input = $("cmdPaletteInput");
+    if (!modal || !input) return;
+    modal.classList.remove("hidden");
+    input.value = "";
+    cmdSelectedIdx = 0;
+    renderCmdPalette("");
+    setTimeout(() => input.focus(), 10);
+  }
+
+  function closeCmdPalette() {
+    $("cmdPaletteModal")?.classList.add("hidden");
+  }
+
+  $("btnCmdPalette") && ($("btnCmdPalette").onclick = openCmdPalette);
+  $("cmdPaletteModal") && ($("cmdPaletteModal").onclick = (e) => { if (e.target.id === "cmdPaletteModal") closeCmdPalette(); });
+  $("cmdPaletteInput") && ($("cmdPaletteInput").oninput = (e) => { cmdSelectedIdx = 0; renderCmdPalette(e.target.value); });
+  $("cmdPaletteInput") && ($("cmdPaletteInput").onkeydown = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); closeCmdPalette(); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); cmdSelectedIdx = Math.min(cmdFiltered.length - 1, cmdSelectedIdx + 1); renderCmdPalette($("cmdPaletteInput").value); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); cmdSelectedIdx = Math.max(0, cmdSelectedIdx - 1); renderCmdPalette($("cmdPaletteInput").value); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
+      const it = cmdFiltered[cmdSelectedIdx];
+      closeCmdPalette();
+      if (it) it.run();
+    }
+  });
+
+  $("layoutPresetSelect") && ($("layoutPresetSelect").onchange = (e) => applyLayoutPreset(e.target.value, true));
+  $("btnToggleCouncil") && ($("btnToggleCouncil").onclick = () => {
+    wb.councilCollapsed = !wb.councilCollapsed;
+    saveWorkbenchState();
+    applySplitState();
+  });
+  $("btnResetLayout") && ($("btnResetLayout").onclick = () => {
+    try { localStorage.removeItem(WORKBENCH_STORAGE_KEY); } catch {}
+    wb.rightWidth = DEFAULT_RIGHT_WIDTH;
+    wb.councilCollapsed = false;
+    wb.cardOrder = {};
+    applyLayoutPreset("standard", true);
+  });
+  $("btnClearChat") && ($("btnClearChat").onclick = async () => {
+    await apiPost("/api/chat/clear", {});
+    const box = $("chatMessages");
+    if (box) box.innerHTML = "";
+    appendMsg("ai", state.uiLang === "en-US" ? "Conversation history cleared." : "已清空当前对话上下文。");
+  });
+
+  // Global keyboard shortcuts (disabled while typing inside form fields)
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target?.tagName || "").toLowerCase();
+    const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      const open = !$("cmdPaletteModal")?.classList.contains("hidden");
+      if (open) closeCmdPalette(); else openCmdPalette();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+      e.preventDefault();
+      wb.councilCollapsed = !wb.councilCollapsed;
+      saveWorkbenchState();
+      applySplitState();
+      return;
+    }
+    if (e.key === "Escape") {
+      closeCmdPalette();
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (state.status?.paused) $("btnResume")?.click();
+      else $("btnPause")?.click();
+    } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
+      const sp = Number(e.key) - 1;
+      const sel = $("speedSelect");
+      if (sel) { sel.value = String(sp); sel.dispatchEvent(new Event("change")); }
+    }
+  });
+
   mountVoiceBars();
-  appendMsg("ai", "欢迎来到 Stellaris Council。你可以切换中/英文界面、在「策略技巧库」勾选流派技巧注入 AI、在星图上调整朝向或框选星域，并通过「自我进化」审批 AI 提出的启动台改进补丁。");
+  initWorkspaceResizer();
+  initCardReorderAndPopout();
+  applySplitState();
+  if (!state.compactMode && wb.preset !== "standard") {
+    applyLayoutPreset(wb.preset, false);
+  }
+  appendMsg("ai", "欢迎来到 Stellaris Council。你可以切换中/英文界面、使用 ⌘K 打开命令面板、切换「自由悬浮 (Orch)」工作台自由拖动模块，或在「策略技巧库」勾选流派技巧注入 AI。");
   refreshAll();
-  window.addEventListener("resize", drawGalaxy);
+  window.addEventListener("resize", () => { drawGalaxy(); if (wb.preset !== "standard") renderOrchWorkspace(); });
   state.pollTimer = setInterval(() => {
     if (document.hidden || state.runUntilBusy) return;
     if (state.status?.bridge?.connected || state.compactMode) {

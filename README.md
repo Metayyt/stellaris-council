@@ -1,287 +1,203 @@
+<div align="center">
+
 # Stellaris Council
 
-**A macOS-first, two-speed multi-agent governance and role-play layer for Stellaris.**
+**English** · [简体中文](README.zh-CN.md)
 
-> Status: developer preview. Supports native macOS `arm64` runtime injection,
-> strict Fog-of-War anti-cheat masking, an official Paradox Launcher wrapper,
-> a daylight Web Console + native `Stellaris Council.app`, and MCP v0.2.0
-> (read-only by default, optional guarded control mode). Back up important
-> saves before enabling live mutations.
+*An AI Grand Council for Stellaris — native to macOS Apple Silicon, allergic to cheating, and wired straight into the engine.*
 
-Stellaris Council explores a simple design rule:
+![Platform](https://img.shields.io/badge/platform-macOS%20arm64-1b2b48)
+![Stellaris](https://img.shields.io/badge/Stellaris-v4.6.2%20(9281)-1d5bd6)
+![Python](https://img.shields.io/badge/python-3.9%2B%20zero--deps-0d7a5f)
+![MCP](https://img.shields.io/badge/MCP-v0.3.0-b45309)
+![License](https://img.shields.io/badge/license-MIT%20%2B%20NO%20CLAUDE-52627a)
 
-> **LLMs should decide what an empire wants. Deterministic governors should
-> handle what an empire needs.**
+</div>
 
-Diplomacy, identity, factional goals, war aims, and "what kind of empire are
-we?" are good work for an LLM. Building the third research lab, fixing housing,
-and deciding whether a planet has enough amenities are rules. Those should not
-cost tokens or depend on a model remembering them.
+---
 
-The long-term goal is a council of agents that can:
+## Why build this?
 
-- govern one player empire with an AI assistant and per-planet governors;
-- replace selected native AI empires with LLM-driven rulers;
-- let several LLM empires trade, negotiate, propose resolutions, and form
-  rivalries with each other;
-- run on macOS without requiring a Windows VM.
+Every grand-strategy AI project hits the same wall: either you hand an LLM raw save files (congrats, it just read every Fallen Empire's fleet power and ruined the fog of war), or you make it micromanage every single holo-theatre (congrats, you just burned 50,000 tokens to fix amenities on a colony of 4 pops).
 
-The project is not affiliated with Paradox Interactive. Stellaris is a
-trademark of Paradox Interactive AB.
+And worse — almost every open-source Stellaris bridge on the internet is **Windows-only**.
 
-## What works today
+**Stellaris Council** flips that script on native macOS `arm64`:
 
-- A dependency-free Python simulation (`src/stellaris_council/`).
-- A **native macOS `arm64` injected bridge** (`native/macos_bridge/libstellaris_bridge.dylib`)
-  built from automated Mach-O SDK dumping (`tools/dump_macos_sdk.py`), loaded via
-  `DYLD_INSERT_LIBRARIES` without touching or re-signing `stellaris.app`, using
-  Unix-domain-socket JSON-RPC and zero `__TEXT` patches (coexists cleanly with
-  `TrueMultiThreadingStellaris`).
-- Strict `LC_UUID` version gate + single-player safety + atomic single-frame
-  empire switching to direct **both player and AI empires**.
-- Fast Stellaris `4.6.2` save parser (`read_save_fast`), multi-language
-  parameterized localisation (`simp_chinese` + `english` fallback), galaxy
-  hyperlane map & chokepoint analyzer (`galaxy.py`), and AI empire behavioral
-  profiler.
-- **Native C++17 fast save parser** (`native/fast_parser/libstellaris_fastparse.dylib`)
-  + lazy `ClausewitzBlock` indexing + disk caches for localisation & local game
-  scripts (~19x faster end-to-end loading on 54 MB Stellaris 4.6.2 saves).
-- **Strict 1:1 Player–LLM–MCP Parity & Fog-of-War** (`fog_of_war.py`,
-  `projection.py`) hiding unexplored systems, uncontacted empires, uncontacted
-  wars/relations, hidden timers, AI stockpiles/tech, and exact power floats
-  below `intel 90`, while exposing the exact player-visible **Schedule & Council
-  Agenda** view (`council_agenda`, `situations`, `current_research`,
-  `incoming_actions`, `build_queues`, `first_contacts`, `focus_cards`,
-  `policy_cooldowns`, `trade_deal_schedule`).
-- **Native player-legal engine commands** (73/73 dumped factories including
-  `CPauseGame`, `CSetPolicyCommand`, `CResearchTechnologyCommand`,
-  `CCancelResearchTechnologyCommand`, `CAutoResearchTechnologyCommand`,
-  `CSetColonyTypeCommand`, `CSetCouncilAgendaCommand`, `CFinishAgendaCommand`,
-  `CEarlyFinishAgendaCommand`, `CAddEdictCommand`, `CRemoveEdictCommand`,
-  `CCountryActivateTraditionCommand`, `CCountryActivateAscensionPerkCommand`,
-  `CActivateRelicCommand`, `CIncreasePlanetaryAscensionTierCommand`,
-  `CSetSituationApproachCommand`, `CEnactDecisionCommand`,
-  `CAddBuildableToQueueCommand` + `CBuildable*`, market trades, Galactic
-  Community resolutions, diplomacy, claims, fleets, leaders, and vassals) with
-  real localized `IsValid(&reason)` dry-run/refusal strings and verified
-  4.6.2 DB globals (`player_legal_only=True` refuses console cheat fallbacks
-  for the player empire; unverified live event-window pointers remain safely
-  gated with `supported: false`).
-- **Live Attention Loop, `run_until`, Event Risk Tiering & SQLite Campaign
-  Journal** (`attention.py`, `journal.py`, `knowledge.py`): polls live status
-  and pending alerts with drill-down links, injects `[attention]` notes into
-  advisor/MCP responses, pauses & escalates high-risk/unknown modded events
-  even in `full_auto` mode, tracks 12 campaign delta types in SQLite, and
-  persists sanitized intent-only advisor memory.
-- **Galactic Community, Federations, Vassals, Fleets & Starbases**
-  (`models.py`, `save_adapter.py`, `fog_of_war.py`, `projection.py`,
-  `stellaris_fastparse.cpp`): strict Fog-of-War isolation, `kb_v5_` catalogs
-  (resolutions, war goals, buildings, districts), new Military tab
-  (`tab-military`), and `resolve_4x_script_id` governor mapping (~**1.86s**
-  end-to-end load + full projection on 54 MB Stellaris 4.6.2 saves).
-- **Floating Always-On-Top Compact `NSPanel` HUD** (`StellarisCouncilApp.mm`,
-  `?compact=1`): toggle with `Cmd+Shift+H` or topbar button; stays over
-  borderless-windowed Stellaris with shared native voice routing.
-- **Accurate Edict eligibility, Active Research & Unity/Relics progression**
-  (`knowledge.py`, `projection.py`, `save_adapter.py`): splits active+eligible
-  edicts from locked edicts with unsatisfied reasons (trigger evaluation across
-  ethics, civics, origin, gestalt/nomad, tech prerequisites including `OR`,
-  traditions, strategic resources, and GalCom/modifier gates), shows currently
-  researching technologies alongside alternatives with Cancel/Auto-Research,
-  and surfaces Traditions, Ascension Perks, Relics, Planetary Ascension, Leaders
-  (with Paradox Chinese metadata cleanup), Factions, Monthly Market Orders, and
-  localized eligible Council Agendas.
-- **Galaxy Map orientation fix & Region Lasso** (`ui/app.js`): defaults to
-  Stellaris's true in-game 2D projection (`+X = West`, `+Y = South` ->
-  `flipX=true, flipY=false`) with persistent Flip X/Y, Rotate 90°, and Reset
-  controls, plus a **Select Region (`框选星域`)** lasso tool to pass target
-  star clusters directly to the LLM.
-- **16 toggleable bilingual Community Strategy Playbooks** (`playbooks.py`):
-  curated Stellaris 4.x gameplay modules across 6 categories injected straight
-  into the LLM system prompt & Governing Doctrine.
-- **Controlled Self-Evolution Console** (`self_evolve.py`): repo-sandboxed
-  code inspection/search, optional live game pause, unified-diff patch
-  proposals, explicit human approval gate, automatic backup + `py_compile` +
-  `unittest` verification with **auto-rollback on failure**, and 1-click manual
-  rollback.
-- **Bilingual UI (`zh-CN` / `en-US`)** (`ui/i18n.js`): extensible language
-  registry synced with voice recognition locale, game localisation, playbooks,
-  and LLM response language, with clean Fog-of-War copy free of spoiler
-  parentheticals.
-- **Native macOS Desktop App** (`Stellaris Council.app`, built via `make app`
-  or `stellaris-council build-app`) with Daylight Chancellery UI, **native
-  macOS `SFSpeechRecognizer` voice input** (`AVAudioEngine`, preferring
-  on-device recognition), a voice/natural-language steering bar on **every**
-  sub-window, live process diagnostics (`process_inspector.py`), and a new
-  **「议程与日程」** tab.
-- **Native LLM binding presets & live connectivity tester** (`llm_client.py`):
-  one-click cards for **Google Gemini**, **OpenAI GPT**, **DeepSeek**,
-  **通义千问 Qwen**, **OpenRouter**, **本地 Ollama**, and custom endpoints —
-  just paste an API Key, refresh models, and click **测试连通性**.
-- **Official Paradox Launcher integration** (`pdx_launcher.py`,
-  `open-launcher` via `--pdxlGameDir`) staging a read-only symlink profile
-  under `runtime/pdxl_profile/` without touching `stellaris.app`, preserving
-  full Mods, Playsets, DLC, and Paradox account login while injecting
-  `libstellaris_bridge.dylib` (and `libstellaris_mt.dylib` if installed).
-- **Monthly-tick trade-deal safety guard** (`economy_guard.py`) tracking active
-  `trade_deal` commitments and mid-month unrefreshed spends.
-- Read-only local Clausewitz script indexer (`common/policies`, `common/edicts`,
-  `common/technology`, `events/*.txt`) + online **Stellaris Paradox Wiki** API
-  search (`knowledge.py`).
-- Provider-neutral LLM strategist (`llm_client.py`, `advisor.py`: OpenAI-compatible
-  endpoints such as DeepSeek / OpenAI / Qwen / OpenRouter / local Ollama, plus
-  Google Gemini) with standing Governing Doctrine (`执政方针`) and approval modes
-  (`advise` / `semi_auto` / `full_auto`).
-- Interactive local **Web Console** (`stellaris-council ui` at `http://127.0.0.1:8765`).
-- **Full MCP v0.3.0 server** (`mcp_server.py`): default read-only `stdio`,
-  guarded control over `stdio` (`stellaris-council mcp --control`), and live
-  HTTP JSON-RPC (`POST http://127.0.0.1:8765/mcp`) exposing Tools, Resources
-  (`stellaris://status`, `schedule`, `active-events`, `attention`, `deltas`),
-  Prompts (`strategic-briefing`, `event-triage`, `war-prep`), and `[attention]`
-  notes so any external MCP-compatible agent can inspect and govern your empire.
+> **LLMs decide what an empire wants. Deterministic governors handle what an empire needs.**
 
-```bash
-# Build native macOS arm64 bridge dylib & desktop app
-PYTHONPATH=src python3 -m stellaris_council build-bridge
-make app   # or: PYTHONPATH=src python3 -m stellaris_council build-app
+You talk (or speak!) to a Grand Council with a standing Governing Doctrine (*"play tall, tech-rush, never break our trade pact"*). It sees **only** what a real player sees, checks the exact monthly-tick trade math before spending a single mineral, researches real local Clausewitz scripts + the Paradox Wiki when weird anomalies fire, and executes **legal player UI commands** straight inside Stellaris — all from a sleek **Orch-style freely draggable workbench**, a floating macOS HUD, or **any MCP agent** you plug in.
 
-# Open official Paradox Launcher with bridge injected (preserves Mods/DLC/account)
-PYTHONPATH=src python3 -m stellaris_council open-launcher
-PYTHONPATH=src python3 -m stellaris_council open-launcher --dry-run
+---
 
-# Launch Stellaris directly with the bridge injected (auto-chains Stellaris_MT if installed)
-bash scripts/run_stellaris_bridge_macos.command
+## How It Works (Under the Hood)
 
-# Open the interactive Web Console (also exposes POST http://127.0.0.1:8765/mcp)
-PYTHONPATH=src python3 -m stellaris_council ui --open
+No black boxes, no Windows VM, no editing `stellaris.app`. Here is every trick powering it:
 
-# MCP server over stdio (read-only by default; add --control for guarded mutations)
-PYTHONPATH=src python3 -m stellaris_council mcp --save "/path/to/save.sav"
-PYTHONPATH=src python3 -m stellaris_council mcp --control
+### 1. Zero-Patch macOS `arm64` Native Injection (`native/macos_bridge/`)
+- **Pure-Python Mach-O SDK Dumper (`tools/dump_macos_sdk.py`)**: Scans the installed universal Stellaris binary's `arm64` slice, parses Itanium RTTI vtables and `WriteMembers` (slot 21), and auto-generates `stellaris_macos_sdk.hpp` + `sdk_v462_arm64.json` — resolving **73/73 native `C*Command` factories** (out of 321 RTTI classes) and **12 verified `CDatabase` global pointers** (buildings, districts, zones, strategic resources, starbases, resolutions, relics, diplo actions, war goals, federation laws).
+- **Safe Runtime Attachment**: Loaded via `DYLD_INSERT_LIBRARIES` with **zero `__TEXT` binary patches**, so it coexists peacefully with `TrueMultiThreadingStellaris`.
+- **Strict Safety Gates**: Verifies the exact `LC_UUID` (`7187791D-5227-3B7C-A4D1-E39760ED1DA2`), uses `mach_vm_read_overwrite` for safe reads, enforces single-player lock (`num_players <= 1`), and pumps every mutation on the main thread via `NSOpenGLContext::flushBuffer` + `CFRunLoopTimer` only when `in_mid_tick == 0`.
+- **Real Engine Refusal Strings**: Passes a stack `PdxString40` into `IsValid(&reason)` instead of `nullptr`, returning Stellaris's own localized refusal text (and powering zero-guesswork `dry_run_command` probing!).
+- **Polymorphic `CBuildable*` Queue Safety**: Allocates buildables through the engine's `OperatorNew`, validates vtable slots 3 & 4 before posting `CAddBuildableToQueueCommand`, and cleanly gates still-unverified live pointers (`supported: false`) rather than risking a crash.
 
-# CLI tools & tests
-PYTHONPATH=src python3 -m stellaris_council demo --turns 2
-PYTHONPATH=src python3 -m stellaris_council probe-install
-PYTHONPATH=src python3 -m stellaris_council snapshot --all
-PYTHONPATH=src python3 -m unittest discover -s tests -v
-```
+### 2. Official Paradox Launcher Sandbox (`pdx_launcher.py`)
+- Launches the real Paradox Launcher with `--pdxlGameDir` pointed at a read-only symlink profile under `runtime/pdxl_profile/`.
+- Keeps **100% of your Mods, Playsets, DLC, and Paradox account login**, injects `libstellaris_bridge.dylib` (and `libstellaris_mt.dylib` if installed) when you hit Play, and leaves `stellaris.app` completely untouched.
 
-Python 3.9+ is supported. There are no third-party Python dependencies.
+### 3. 22x+ Faster C++17 Save Parsing (`native/fast_parser/`)
+- Stellaris 4.6.2 saves easily hit **54 MB** of Clausewitz text. Pure-Python regex slicing took `130.6s`.
+- A tiny zero-dependency C++17 streaming parser (`libstellaris_fastparse.dylib`) with section whitelists + lazy `ClausewitzBlock` indexing + persistent `kb_v5_` script caches drops **full load + localisation + Fog-of-War + all projections** down to **`1.86s`** on a real 2214 save (including Galactic Community, Federations, Starbases, 60 fleets, 13 archaeological sites, and 13 indexed `common/` catalogs).
 
-MCP client configuration: [docs/MCP.md](docs/MCP.md).
-macOS performance notes: [docs/MAC_PERFORMANCE.md](docs/MAC_PERFORMANCE.md).
+### 4. Strict Fog-of-War & Monthly Trade-Deal Guard
+- **Anti-Cheat Visibility (`fog_of_war.py`)**: Masks unexplored deep-space systems, uncontacted empires, non-player starbases/fleets/traditions/relics/leaders/factions, hidden `delayed_event` timers, and exact power floats below `intel 90`.
+- **1:1 Player–LLM–MCP Parity (`projection.py`)**: The Web Console, built-in strategist, and external MCP agents all read from the exact same projected truth.
+- **No More Accidental Broken Deals (`economy_guard.py`)**: Tracks active monthly `trade_deal` commitments plus mid-month unrefreshed spends (`UnrefreshedSpendLedger`) so neither the LLM nor a quick click accidentally zeroes out a mineral/energy pact.
+- **Attention Loop, Risk Tiering & SQLite Journal (`attention.py`, `journal.py`)**: Surfaces idle research/agendas/offers with clickable drill-down links, hard-pauses and escalates high-risk or unknown/modded events even in `full_auto` mode, diffs 12 campaign delta types in SQLite, and sanitizes past AI replies so volatile old numbers never get hallucinated back.
 
-## Design at a glance
+### 5. Orch-Style Spatial Workbench, Voice Input & Native macOS HUD
+- **Freely Movable Workbench (`ui/`)**: Daylight Chancellery light theme (Prussian indigo reserved strictly for the star map canvas!) with:
+  - **4 Layout Presets**: `Standard`, **`Free Canvas (Orch)`** (freely draggable, corner-resizable, collapsible, maximizable floating module windows with a bottom Module Dock!), `Map Focus`, and `War Room`.
+  - **Resizable Split Pane** + collapsible Council drawer (`Cmd+\`), drag-to-reorder `.card` blocks, **Pop-Out (`⤢`)** buttons, and `localStorage` persistence (`sc_workbench_v1`).
+  - **Spotlight Command Palette (`Cmd+K`)** for instant fuzzy jumps across tabs, layouts, fleets, and live game clock controls (`Space` pause/resume, `1`–`5` speed).
+  - **Floating Always-On-Top macOS `NSPanel` HUD (`Cmd+Shift+H`)**: Stays floating over borderless-windowed Stellaris with shared on-device `SFSpeechRecognizer` voice input routed cleanly to whichever window pressed the mic.
+- **True Stellaris 2D Map Orientation**: Verified `+X = West, +Y = South` projection (`flipX=true, flipY=false`) with Flip/Rotate controls and a **Lasso Region Select** tool to tell the AI exactly which cluster to fortify or invade.
+- **16 Toggleable Community Strategy Playbooks (`playbooks.py`)** across 6 categories, **Bilingual UI (`zh-CN` / `en-US`)** with 100% key parity, and **Repo-Sandboxed Self-Evolution (`self_evolve.py`)** — letting the LLM inspect console code, pause the game, propose a unified diff, and (only after your approval!) auto-backup, run `py_compile` + `unittest`, and **auto-rollback on failure**.
+
+### 6. Native Multi-Provider LLM & Universal MCP v0.3.0
+- Zero-dependency REST client (`llm_client.py`) with one-click presets for **Google Gemini**, **OpenAI GPT**, **DeepSeek**, **Qwen**, **OpenRouter**, **local Ollama**, and custom endpoints — complete with live connectivity tests, model listing, and **full Gemini `thoughtSignature` preservation + parallel tool-response coalescing** (no more HTTP 400 on thinking models!).
+- **MCP v0.3.0 (`mcp_server.py`)**: Read-only `stdio` by default, guarded `--control` mode, and live `POST http://127.0.0.1:8765/mcp` exposing **Tools**, **Resources** (`stellaris://status`, `schedule`, `active-events`, `attention`, `deltas`), **Prompts** (`strategic-briefing`, `event-triage`, `war-prep`), and `[attention]` middleware blocks.
 
 ```text
-             slow loop: judgment, persona, diplomacy
-┌──────────────────────────────────────────────────────────┐
-│  Strategic agents / LLM rulers                           │
-│  write: messages, goals, planet directives               │
-└───────────────────────────┬──────────────────────────────┘
-                            │ directives
-┌───────────────────────────▼──────────────────────────────┐
-│  Planet governors / economy routines                     │
-│  write: set_designation, queue_building, queue_district │
-└───────────────────────────┬──────────────────────────────┘
-                            │ actions
-┌───────────────────────────▼──────────────────────────────┐
-│  Game bridge                                             │
-│  mock now; save/console/native macOS dylib later         │
-└──────────────────────────────────────────────────────────┘
+          Slow Loop: doctrine, diplomacy, role-play, wiki & event triage
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  Built-in LLM Council / Voice / External MCP v0.3.0 Agents         │
+  │  (Gemini · OpenAI · DeepSeek · Qwen · OpenRouter · Ollama)         │
+  └───────────────────────────────┬─────────────────────────────────────┘
+                                  │ directives & guarded intents
+  ┌───────────────────────────────▼─────────────────────────────────────┐
+  │  PlanetGovernor + EconomyAndTradeGuard + Attention + SQLite Journal │
+  └───────────────────────────────┬─────────────────────────────────────┘
+                                  │ player-legal C*Command + IsValid()
+  ┌───────────────────────────────▼─────────────────────────────────────┐
+  │  libstellaris_bridge.dylib (macOS arm64, Unix JSON-RPC, zero patch) │
+  └───────────────────────────────┬─────────────────────────────────────┘
+                                  │ DYLD_INSERT_LIBRARIES
+                          [ Stellaris v4.6.2 ]
 ```
 
-Strategic agents never call `bridge.execute`. They only produce
-`DiplomaticMessage` and `PlanetDirective` objects. The governor is the only
-component that turns a directive into concrete actions.
+---
 
-## Repository layout
+## Quick Start (3 Steps)
+
+```bash
+# 1. Build native macOS arm64 bridge, C++ fast parser & desktop app
+PYTHONPATH=src python3 -m stellaris_council build-bridge
+bash native/fast_parser/build_fastparse.sh
+make app
+
+# 2. Launch the official Paradox Launcher with the bridge mounted
+PYTHONPATH=src python3 -m stellaris_council open-launcher
+
+# 3. Open the Console (also starts HTTP MCP at http://127.0.0.1:8765/mcp)
+open "Stellaris Council.app"
+# Or run in your browser:
+PYTHONPATH=src python3 -m stellaris_council ui --open
+```
+
+> **Requirements**: Python 3.9+, macOS Apple Silicon (`arm64`) for the native bridge/app (offline simulation, save parser & MCP work everywhere). **Zero third-party Python dependencies.**
+
+### Handy Commands
+
+```bash
+PYTHONPATH=src python3 -m stellaris_council mcp                      # read-only stdio MCP
+PYTHONPATH=src python3 -m stellaris_council mcp --control            # guarded control stdio MCP
+PYTHONPATH=src python3 -m stellaris_council demo --turns 2           # offline 3-empire demo
+PYTHONPATH=src python3 -m stellaris_council probe-install            # inspect installed Stellaris
+PYTHONPATH=src python3 -m unittest discover -s tests -v              # 50+ unit tests
+STELLARIS_RUN_INTEGRATION=1 PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+### Workbench Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Cmd+K` / `Ctrl+K` | Open Spotlight Command Palette |
+| `Cmd+\` / `Ctrl+\` | Toggle Council sidebar |
+| `Cmd+Shift+H` | Toggle floating always-on-top `NSPanel` HUD (`Stellaris Council.app`) |
+| `Space` | Pause / Resume game |
+| `1` – `5` | Set game speed `1x` – `5x` |
+| Double-click divider | Reset Council sidebar width |
+| Double-click panel header | Shade / collapse floating Orch panel |
+
+---
+
+## Live Status Matrix (Honest Preview)
+
+| Capability | Status |
+|---|---|
+| Save parsing (`4.6.2` 54 MB) + strict Fog-of-War + 13 `kb_v5_` catalogs | Verified live (`1.86s` end-to-end) |
+| Native command factories (`73/73`) + 12 DB globals + `IsValid(&reason)` | Verified via Mach-O dump & dummy-host selftest |
+| Policies, edicts (filtered), research (+cancel/auto), agendas, traditions, perks, relics, situations, decisions, market, GalCom, diplo, fleets, claims | Wired & unit-tested |
+| `queue_buildable` (`building` / `district` / `zone` / `starbase_*`) | Wired & vtable-checked (`ship` & `blocker` safely gated) |
+| Live RAM `CEventWindow` enumeration & `PostEventOptionSelection` | Safely gated (`supported: false`) pending live in-game offset capture |
+| Orch workbench UI, `Cmd+K` palette, `NSPanel` HUD, on-device voice, bilingual `zh-CN`/`en-US` | Verified & built (`arm64` codesigned) |
+| Self-Evolution (unified diff, approval gate, auto-test, auto-rollback) | Verified & unit-tested |
+| MCP v0.3.0 (Tools + Resources + Prompts + `[attention]` blocks) | Verified & unit-tested |
+
+---
+
+## Repository Layout
 
 ```text
 src/stellaris_council/
-  models.py            dataclasses for empires, planets, systems, deals, actions
-  agents.py            StrategicAgent protocol + TemplateAgent (LLM stand-in)
-  advisor.py           EmpireStrategist LLM loop + Governing Doctrine & approvals
-  llm_client.py        stdlib OpenAI-compatible & Gemini client
-  governor.py          deterministic planet/colony rules
-  economy_guard.py     monthly-tick trade-deal safety guard
-  fog_of_war.py        strict Fog-of-War & Intel anti-cheat filter
-  playbooks.py         16 toggleable bilingual Stellaris 4.x strategy playbooks
-  self_evolve.py       sandboxed diff-preview self-evolution with auto-rollback
-  galaxy.py            hyperlane map, chokepoints & AI empire profiler
-  knowledge.py         local Clausewitz script indexer + Paradox Wiki search
-  council.py           the turn loop
+  advisor.py           LLM strategist loop, doctrine, escalation & self-evolution tools
+  attention.py         Live attention snapshot, [attention] notes & run_until stepper
   bridge.py            GameBridge protocol + MockBridge
-  native_bridge.py     Unix-socket client & NativeMacBridge
-  pdx_launcher.py      Paradox Launcher --pdxlGameDir read-only profile wrapper
-  process_inspector.py live macOS process & injection diagnostics
-  savefile.py          read-only Clausewitz .sav parser (with fast slicer)
-  save_adapter.py      parsed save -> GameState (4.6.2 + fog telemetry)
-  localisation.py      multi-language parameterized localisation resolver
-  probe.py             installation and save probes
-  views.py             JSON-friendly snapshot views
-  mcp_server.py        MCP v0.2.0 server (stdio read-only/--control & HTTP /mcp)
-  web_ui.py            Daylight Chancellery local Web Console + HTTP APIs
-  ui/                  HTML, CSS, and canvas star-chart frontend
-  demo.py              offline three-empire campaign
-  cli.py               demo, probe, snapshot, ui, mcp, build-app, open-launcher
+  economy_guard.py     Monthly-tick trade-deal safety guard & unrefreshed spend ledger
+  fog_of_war.py        Strict Fog-of-War & Intel-tiered anti-cheat masking
+  galaxy.py            Hyperlane map, chokepoints & AI empire profiler
+  governor.py          Deterministic planet governor + Stellaris 4.x script ID mapping
+  journal.py           SQLite campaign delta detector + intent-only sanitized memory
+  knowledge.py         Read-only Clausewitz script indexer (kb_v5_) + risk tiering + Wiki
+  llm_client.py        Zero-dep OpenAI-compatible & Gemini client (full thoughtSignature)
+  localisation.py      Multi-language parameterized localisation resolver
+  mcp_server.py        MCP v0.3.0 server (Tools, Resources, Prompts, stdio & HTTP /mcp)
+  models.py            Empire, planet, system, fleet, starbase, GalCom, federation dataclasses
+  native_bridge.py     Unix JSON-RPC client, idempotency receipts & 47 wired native cmds
+  pdx_launcher.py      Official Paradox Launcher --pdxlGameDir symlink sandbox
+  playbooks.py         16 toggleable bilingual Stellaris 4.x community strategy modules
+  projection.py        1:1 Player–LLM–MCP view layer (empire, schedule, GalCom, diplo, fleets)
+  save_adapter.py      Fast parsed save -> GameState (Stellaris 4.6.2)
+  savefile.py          Clausewitz parser wrapper backed by libstellaris_fastparse.dylib
+  self_evolve.py       Repo-sandboxed diff proposal engine with auto-backup & auto-rollback
+  web_ui.py            Daylight Chancellery HTTP server & API routes
+  ui/                  Orch-style draggable workbench, Cmd+K palette, star chart & i18n.js
 native/
+  fast_parser/         Zero-dep C++17 streaming save parser
   macos_bridge/        arm64 dylib injected via DYLD_INSERT_LIBRARIES
-  macos_app/           native Cocoa + WKWebView wrapper (Stellaris Council.app)
+  macos_app/           Native Cocoa + WKWebView + NSPanel HUD + SFSpeechRecognizer app
 tools/
-  dump_macos_sdk.py    pure-Python Mach-O arm64 SDK dumper
-scripts/
-  run_stellaris_bridge_macos.command
+  dump_macos_sdk.py    Pure-Python Mach-O arm64 RTTI & command factory dumper
 docs/
-  ARCHITECTURE.md
-  ECOSYSTEM.md         existing projects and mods worth reusing
-  MAC_BRIDGE.md        the macOS native-bridge plan
-  MAC_PERFORMANCE.md   macOS CPU tuning and the multithread plugin
-  MCP.md               MCP tool and client configuration
-  ROADMAP.md
-  TESTING.md           testing with and without a running game
-tests/
+  ARCHITECTURE.md  ECOSYSTEM.md  MAC_BRIDGE.md  MAC_PERFORMANCE.md  MCP.md  ROADMAP.md  TESTING.md
 ```
 
-## Why not fork an existing project?
+## Ecosystem Comparison
 
-The existing tools are useful, but each stops at a different layer:
+- [OGAS](https://github.com/V2t-Nostalgia/OGAS) — Closest governance concept, Windows-only & closed native runtime (GPL-3.0; benchmark only, zero code copied).
+- [Yidhar/stellaris-mcp](https://github.com/Yidhar/stellaris-mcp) — Best Windows execution-layer reference (MIT).
+- [WDRSJ/stellaris-ai-player](https://github.com/WDRSJ/stellaris-ai-player) — Broad Windows command coverage (MIT).
+- [gitmaan/stellaris-companion](https://github.com/gitmaan/stellaris-companion) — Great read-only macOS companion & UX inspiration (MIT).
 
-- [OGAS](https://github.com/V2t-Nostalgia/OGAS) has the closest governance
-  model, but its native runtime is closed-source and Windows-only.
-- [Yidhar/stellaris-mcp](https://github.com/Yidhar/stellaris-mcp) is the best
-  execution-layer base for a macOS port, but has no multi-agent governor layer.
-- [Stellaris AI Player](https://github.com/WDRSJ/stellaris-ai-player) is a
-  complete but very new Windows-only stack.
-- [Stellaris Companion](https://github.com/gitmaan/stellaris-companion) is
-  read-only and available on macOS today.
+See [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md) and [docs/MCP.md](docs/MCP.md) for deeper notes.
 
-See [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md) for the full comparison and
-candidate mods. Licenses matter: this repository is MIT + NO CLAUDE. Copying GPL
-code from OGAS or SLLM into this project would impose GPL obligations on the
-combined work.
-
-## Roadmap
-
-1. **Read-only macOS bridge** — parse saves, expose an MCP server, never write.
-2. **Console bridge** — generate `ai_commands.txt` and let a human run it.
-3. **Native macOS bridge** — `DYLD_INSERT_LIBRARIES` + main-thread hook +
-   Unix-socket IPC, based on the MIT-licensed Yidhar bridge.
-4. **LLM strategic agents** — provider-neutral tool calling, persona prompts,
-   memory, budgets, and approvals.
-5. **Multi-empire council** — turn scheduling, messages, treaties, and
-   native-AI takeover for selected empires.
-6. **Mod integration** — deterministic colony automation plans, AI
-   personalities, and performance mods.
-
-Details: [docs/ROADMAP.md](docs/ROADMAP.md).
+---
 
 ## License
 
 **MIT + NO CLAUDE.** See [LICENSE](LICENSE).
 
-This is not the standard MIT License and is not an OSI-approved license. The
-MIT permissions are subject to an additional restriction: the Software may not
-be used by Claude, Anthropic PBC, or their AI products and services without
-prior written permission. Third-party components remain under their own
-licenses.
+This is not the standard MIT License and is not an OSI-approved license. The MIT permissions are subject to an additional restriction: the Software may not be used by Claude, Anthropic PBC, or their AI products and services without prior written permission. Third-party components remain under their own licenses.
+
+*Not affiliated with Paradox Interactive. Stellaris is a trademark of Paradox Interactive AB.*

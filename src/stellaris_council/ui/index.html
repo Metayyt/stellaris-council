@@ -44,6 +44,15 @@
         </select>
       </div>
       <button id="btnSync" class="btn btn-sm" data-i18n="sync_snapshot">同步快照</button>
+      <select id="layoutPresetSelect" class="btn btn-sm" title="Workbench Layout">
+        <option value="standard" data-i18n="layout_standard">标准工作台</option>
+        <option value="orch" data-i18n="layout_orch">自由悬浮 (Orch)</option>
+        <option value="map_focus" data-i18n="layout_map_focus">星图聚焦</option>
+        <option value="war_room" data-i18n="layout_war_room">作战室</option>
+      </select>
+      <button id="btnCmdPalette" class="btn btn-sm btn-cmd-trigger" type="button" data-i18n="cmd_palette" title="Command Palette (Cmd+K)">命令 ⌘K</button>
+      <button id="btnToggleCouncil" class="btn btn-sm" type="button" data-i18n="toggle_council" title="Toggle Council Sidebar (Cmd+\)">议会栏</button>
+      <button id="btnResetLayout" class="btn btn-sm" type="button" data-i18n="reset_layout" title="Reset Layout">重置布局</button>
       <button id="btnCompactHud" class="btn btn-sm hidden" data-i18n="compact_hud">悬浮精简</button>
       <button id="btnMcpModal" class="btn btn-sm" data-i18n="mcp_setup">MCP 接入</button>
       <button id="btnLlmSettings" class="btn btn-sm" data-i18n="llm_settings">LLM 设置</button>
@@ -538,7 +547,16 @@
           <div id="evolveProposalsList" class="panel-stack" style="margin-top:10px;"></div>
         </div>
       </div>
+
+      <!-- Orch-Style Free Draggable Floating Workbench Layer -->
+      <div id="orchCanvasLayer" class="orch-canvas-layer hidden" aria-label="Floating Workbench">
+        <div class="orch-hint-pill" data-i18n="orch_hint">拖动标题栏自由移动 · 拖动右下角缩放 · 点击置顶 · 双击分割线重置栏宽</div>
+        <div id="orchWindowsHost" class="orch-windows-host"></div>
+        <div id="orchModuleDock" class="orch-dock" role="toolbar" aria-label="Module Dock"></div>
+      </div>
     </section>
+
+    <div id="workspaceResizer" class="workspace-resizer" role="separator" aria-orientation="vertical" title="Drag to resize / Double-click to reset"></div>
 
     <aside class="right-pane">
       <div class="doctrine-box">
@@ -546,6 +564,7 @@
           <h3 data-i18n="doctrine_title">执政方针</h3>
           <div style="display:flex;gap:4px;align-items:center;">
             <button class="mic-btn mic-btn-sm" id="btnMicDoctrine" title="Voice">🎤</button>
+            <button class="btn btn-xs" id="btnClearChat" type="button" data-i18n="clear_chat" title="Clear chat history">清空</button>
             <select id="executionMode">
               <option value="advise" data-i18n="mode_advise">仅建议（手动确认）</option>
               <option value="semi_auto" data-i18n="mode_semi">半自动护栏（推荐）</option>
@@ -630,6 +649,18 @@
           <button id="btnSaveLlm" class="btn btn-primary" type="button" data-i18n="llm_save_test_btn">保存并测试</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Spotlight Command Palette (Cmd+K / Ctrl+K) -->
+  <div id="cmdPaletteModal" class="modal cmd-palette-modal hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmd-palette-card">
+      <div class="cmd-palette-input-wrap">
+        <span class="cmd-palette-icon">⌘</span>
+        <input id="cmdPaletteInput" type="text" autocomplete="off" data-i18n-placeholder="cmd_placeholder" placeholder="输入命令、跳转页面、切换布局或控制游戏…" />
+        <kbd class="cmd-kbd">ESC</kbd>
+      </div>
+      <div id="cmdPaletteList" class="cmd-palette-list"></div>
     </div>
   </div>
 

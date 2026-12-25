@@ -181,6 +181,8 @@ def _friendly_error_hint(err_msg: str, http_code: Optional[int] = None) -> str:
         return "无法连接到服务器地址，请检查 Base URL、代理或本地 Ollama 是否已启动。"
     if "ssl" in low or "certificate" in low:
         return "TLS/SSL 证书校验失败，请检查系统时间或网络代理证书。"
+    if "thought_signature" in low or "thoughtsignature" in low:
+        return "Gemini 思考模型要求工具调用原样回传 thoughtSignature；请更新并清空当前异常对话后重试。"
     return "请核对 Provider、Base URL、Model 与 API Key 后重试。"
 
 
@@ -316,6 +318,8 @@ class ToolCall:
     id: str
     name: str
     arguments: Dict[str, Any] = field(default_factory=dict)
+    thought_signature: str = ""
+    provider_call_id: str = ""
 
 
 @dataclass
@@ -463,9 +467,28 @@ class LLMClient:
         max_tokens: Optional[int] = None,
     ) -> LLMResponse:
         url = self.config.base_url.rstrip("/") + "/chat/completions"
+        sanitized_messages: List[Dict[str, Any]] = []
+        for m in messages:
+            cm: Dict[str, Any] = {
+                k: v for k, v in m.items() if k not in ("_gemini_parts", "gemini_call_id")
+            }
+            if isinstance(cm.get("tool_calls"), list):
+                clean_tcs = []
+                for tc in cm["tool_calls"]:
+                    if isinstance(tc, dict):
+                        ctc = {
+                            tk: tv
+                            for tk, tv in tc.items()
+                            if tk not in ("thought_signature", "gemini_call_id")
+                        }
+                        clean_tcs.append(ctc)
+                    else:
+                        clean_tcs.append(tc)
+                cm["tool_calls"] = clean_tcs
+            sanitized_messages.append(cm)
         body: Dict[str, Any] = {
             "model": self.config.model,
-            "messages": messages,
+            "messages": sanitized_messages,
         }
         if not _is_reasoning_model(self.config.model):
             body["temperature"] = 0.4
@@ -542,8 +565,21 @@ class LLMClient:
             if role == "system":
                 system_texts.append(str(m.get("content") or ""))
             elif role == "user":
-                contents.append({"role": "user", "parts": [{"text": str(m.get("content") or "")}]})
+                user_text = str(m.get("content") or "")
+                # Coalesce consecutive plain-text user turns (e.g. after an interrupted call)
+                if (
+                    contents
+                    and contents[-1].get("role") == "user"
+                    and all("text" in pt for pt in (contents[-1].get("parts") or []))
+                ):
+                    contents[-1]["parts"].append({"text": user_text})
+                else:
+                    contents.append({"role": "user", "parts": [{"text": user_text}]})
             elif role == "assistant":
+                raw_gem_parts = m.get("_gemini_parts")
+                if isinstance(raw_gem_parts, list) and raw_gem_parts:
+                    contents.append({"role": "model", "parts": list(raw_gem_parts)})
+                    continue
                 parts: List[Dict[str, Any]] = []
                 if m.get("content"):
                     parts.append({"text": str(m["content"])})
@@ -553,23 +589,31 @@ class LLMClient:
                         args = json.loads(fn.get("arguments") or "{}")
                     except Exception:
                         args = {}
-                    parts.append({"functionCall": {"name": fn.get("name", ""), "args": args}})
+                    fc_payload: Dict[str, Any] = {"name": fn.get("name", ""), "args": args}
+                    if tc.get("gemini_call_id"):
+                        fc_payload["id"] = str(tc["gemini_call_id"])
+                    sig = str(tc.get("thought_signature") or "").strip() or "skip_thought_signature_validator"
+                    parts.append({"functionCall": fc_payload, "thoughtSignature": sig})
                 if parts:
                     contents.append({"role": "model", "parts": parts})
             elif role == "tool":
-                contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "functionResponse": {
-                                    "name": str(m.get("name") or "tool"),
-                                    "response": {"result": str(m.get("content") or "")},
-                                }
-                            }
-                        ],
-                    }
-                )
+                fn_resp: Dict[str, Any] = {
+                    "name": str(m.get("name") or "tool"),
+                    "response": {"result": str(m.get("content") or "")},
+                }
+                if m.get("gemini_call_id"):
+                    fn_resp["id"] = str(m["gemini_call_id"])
+                fn_part = {"functionResponse": fn_resp}
+                # Coalesce parallel tool results into ONE user turn as required by Gemini REST
+                if (
+                    contents
+                    and contents[-1].get("role") == "user"
+                    and contents[-1].get("parts")
+                    and all("functionResponse" in pt for pt in contents[-1]["parts"])
+                ):
+                    contents[-1]["parts"].append(fn_part)
+                else:
+                    contents.append({"role": "user", "parts": [fn_part]})
 
         body: Dict[str, Any] = {"contents": contents}
         if max_tokens is not None:
@@ -601,30 +645,49 @@ class LLMClient:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"Gemini HTTP {exc.code}: {err_body[:400]}") from exc
+            raise RuntimeError(f"Gemini HTTP {exc.code}: {err_body[:800]}") from exc
 
         parts = (
             ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
         )
+        raw_parts = list(parts)
         texts: List[str] = []
         calls: List[ToolCall] = []
         raw_tcs: List[Dict[str, Any]] = []
         for p in parts:
+            if not isinstance(p, dict):
+                continue
             if "text" in p:
+                if p.get("thought"):
+                    continue
                 texts.append(str(p["text"]))
             elif "functionCall" in p:
                 fc = p["functionCall"]
-                cid = f"gem_{len(calls)}"
+                cid = str(fc.get("id") or f"gem_{len(calls)}")
+                fc_id = str(fc.get("id") or "")
+                sig = str(p.get("thoughtSignature") or p.get("thought_signature") or "")
                 args = dict(fc.get("args") or {})
-                calls.append(ToolCall(id=cid, name=str(fc.get("name") or ""), arguments=args))
-                raw_tcs.append(
-                    {
-                        "id": cid,
-                        "type": "function",
-                        "function": {"name": fc.get("name", ""), "arguments": json.dumps(args)},
-                    }
+                calls.append(
+                    ToolCall(
+                        id=cid,
+                        name=str(fc.get("name") or ""),
+                        arguments=args,
+                        thought_signature=sig,
+                        provider_call_id=fc_id,
+                    )
                 )
+                raw_tc: Dict[str, Any] = {
+                    "id": cid,
+                    "type": "function",
+                    "function": {"name": fc.get("name", ""), "arguments": json.dumps(args)},
+                    "thought_signature": sig,
+                }
+                if fc_id:
+                    raw_tc["gemini_call_id"] = fc_id
+                raw_tcs.append(raw_tc)
         raw_msg: Dict[str, Any] = {"role": "assistant", "content": "\n".join(texts)}
         if raw_tcs:
             raw_msg["tool_calls"] = raw_tcs
+        if raw_parts:
+            raw_msg["_gemini_parts"] = raw_parts
         return LLMResponse(content="\n".join(texts), tool_calls=calls, raw_message=raw_msg)
