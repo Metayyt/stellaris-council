@@ -1,17 +1,21 @@
-"""Small read-only loader for Stellaris localisation files.
+"""Read-only loader and parameterized resolver for Stellaris localisation files.
 
-The save stores keys such as ``NAME_Earth`` and ``EMPIRE_DESIGN_humans1``. This
-loader resolves those keys from the game's ``localisation/<language>`` tree
-without requiring the game process or any third-party YAML parser.
+Supports multi-language fallback chains (e.g. ``simp_chinese`` -> ``english``),
+in-process caching, and Stellaris 4.x parameterized name blocks such as
+``%ADJECTIVE%``, ``%ADJ%``, ``AofB``, and ``$KEY$`` substitutions.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.\-]+):\d*\s+\"(.*)\"\s*$")
+_LINE_RE = re.compile(r'^\s*([A-Za-z0-9_.\-]+):\d*\s+"(.*)"\s*$')
+_DOLLAR_RE = re.compile(r"\$([A-Za-z0-9_.\-]+)\$")
+_FORMAT_CODE_RE = re.compile(r"§[A-Za-z!]|£[A-Za-z0-9_]+£")
+
+_CACHE: Dict[Tuple[str, Tuple[str, ...]], "Localisation"] = {}
 
 
 class Localisation:
@@ -24,13 +28,115 @@ class Localisation:
     def resolve(self, key: Optional[str], default: Optional[str] = None) -> Optional[str]:
         if not key:
             return default
-        return self.entries.get(key, default)
+        val = self.entries.get(key)
+        if val is None:
+            return default
+        return self._expand_inline(val)
+
+    def _expand_inline(self, text: str, depth: int = 0) -> str:
+        if depth > 4 or "$" not in text:
+            return _FORMAT_CODE_RE.sub("", text).strip()
+
+        def _repl(match: "re.Match[str]") -> str:
+            sub_key = match.group(1)
+            sub_val = self.entries.get(sub_key)
+            if sub_val is None:
+                return sub_key
+            return self._expand_inline(sub_val, depth + 1)
+
+        out = _DOLLAR_RE.sub(_repl, text)
+        return _FORMAT_CODE_RE.sub("", out).strip()
+
+    def resolve_name_block(self, name_block: Any, fallback: str = "") -> str:
+        """Resolve a Clausewitz ``name = { key = ... variables = { ... } }`` block."""
+        if name_block is None:
+            return fallback
+        if isinstance(name_block, str):
+            return self.resolve(name_block, name_block) or fallback
+
+        key = name_block.scalar("key") if hasattr(name_block, "scalar") else None
+        if not key:
+            return fallback
+
+        vars_map: Dict[str, str] = {}
+        vars_block = name_block.get_block("variables") if hasattr(name_block, "get_block") else None
+        if vars_block is not None:
+            for item in vars_block.anonymous_blocks():
+                vkey = item.scalar("key")
+                val_blk = item.get_block("value")
+                if vkey and val_blk is not None:
+                    vars_map[vkey] = self.resolve_name_block(val_blk, "")
+                elif vkey:
+                    raw_val = item.scalar("value")
+                    if raw_val:
+                        vars_map[vkey] = self.resolve(raw_val, raw_val) or raw_val
+
+        # Handle Stellaris 4.x composite empire/planet templates
+        if key in ("%ADJECTIVE%", "%ADJ%"):
+            parts = [vars_map[k] for k in sorted(vars_map) if vars_map[k]]
+            if parts:
+                return " ".join(parts)
+            return fallback
+        if key == "AofB":
+            a = vars_map.get("1") or vars_map.get("A") or ""
+            b = vars_map.get("2") or vars_map.get("B") or ""
+            if a and b:
+                return f"{b}{a}" if _has_cjk(a + b) else f"{a} of {b}"
+
+        resolved = self.entries.get(key)
+        if resolved is None:
+            # Literal custom names (e.g. "太平天国", "太阳") or fallback keys
+            text = key
+        else:
+            text = resolved
+
+        if vars_map:
+            for vk, vv in vars_map.items():
+                text = text.replace(f"[{vk}]", vv)
+                text = text.replace(f"${vk}$", vv)
+            # Clean any leftover $var$ keys from template expansions
+            text = self._expand_inline(text)
+            # Also handle nested placeholder like "%ADJ%" inside templates
+            if "%ADJ%" in text or "%ADJECTIVE%" in text:
+                joined = " ".join(v for v in vars_map.values() if v)
+                if joined:
+                    text = text.replace("%ADJECTIVE%", joined).replace("%ADJ%", joined)
+            # If template still looks like "$prefix$$suffix$", join variable values
+            if "$" in text and vars_map:
+                joined = "".join(v for k, v in sorted(vars_map.items()) if v)
+                if joined:
+                    text = joined
+        else:
+            text = self._expand_inline(text)
+
+        return text.strip() or fallback
 
     @classmethod
-    def from_game_dir(cls, game_dir: Path, language: str = "english") -> "Localisation":
-        directory = Path(game_dir) / "localisation" / language
+    def from_game_dir(
+        cls,
+        game_dir: Path,
+        language: str = "english",
+        fallback_languages: Optional[Sequence[str]] = None,
+    ) -> "Localisation":
+        langs: List[str] = [language]
+        if fallback_languages:
+            for fl in fallback_languages:
+                if fl not in langs:
+                    langs.append(fl)
+        elif language != "english":
+            langs.append("english")
+
+        cache_key = (str(Path(game_dir).resolve()), tuple(langs))
+        cached = _CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
         entries: Dict[str, str] = {}
-        if directory.is_dir():
+        # Load fallbacks first so primary language overrides them.
+        for lang in reversed(langs):
+            directory = Path(game_dir) / "localisation" / lang
+            if not directory.is_dir():
+                continue
             for path in sorted(directory.rglob("*.yml")):
                 try:
                     text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -42,4 +148,14 @@ class Localisation:
                     match = _LINE_RE.match(line)
                     if match:
                         entries[match.group(1)] = match.group(2)
-        return cls(entries)
+
+        loc = cls(entries)
+        _CACHE[cache_key] = loc
+        return loc
+
+
+def _has_cjk(text: str) -> bool:
+    for ch in text:
+        if "\u4e00" <= ch <= "\u9fff":
+            return True
+    return False

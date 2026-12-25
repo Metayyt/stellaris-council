@@ -1,12 +1,12 @@
-"""Adapter from a parsed ``.sav`` file to the council's read-only model."""
+"""Adapter from a parsed ``.sav`` file (3.4+ and 4.6.2+) to ``GameState``."""
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .localisation import Localisation
-from .models import Empire, GameState, Persona, Planet
+from .models import Empire, FleetInfo, GameState, Persona, Planet, StarSystem, TradeDeal
 from .savefile import ClausewitzBlock, SaveFile
 
 RESOURCE_KEYS = {
@@ -27,6 +27,9 @@ RESOURCE_KEYS = {
     "living_metal",
     "zro",
     "dark_matter",
+    "sr_dark_matter",
+    "sr_living_metal",
+    "sr_zro",
     "nanites",
     "minor_artifacts",
     "astral_threads",
@@ -79,11 +82,14 @@ def _resolve_name(
     localisation: Optional[Localisation],
     fallback: str,
 ) -> str:
-    if name_block is not None:
-        key = name_block.scalar("key")
-        if key:
-            return (localisation.resolve(key, key) if localisation else key) or key
-    return fallback
+    if name_block is None:
+        return fallback
+    if localisation is not None:
+        resolved = localisation.resolve_name_block(name_block, fallback)
+        if resolved:
+            return resolved
+    key = name_block.scalar("key")
+    return key if key else fallback
 
 
 def _aggregate_resources(block: Optional[ClausewitzBlock]) -> Dict[str, float]:
@@ -101,6 +107,16 @@ def _aggregate_resources(block: Optional[ClausewitzBlock]) -> Dict[str, float]:
     return totals
 
 
+def _flat_resources(block: Optional[ClausewitzBlock]) -> Dict[str, float]:
+    totals: Dict[str, float] = {}
+    if block is None:
+        return totals
+    for key, value in block.entries:
+        if key in RESOURCE_KEYS and isinstance(value, str):
+            totals[key] = totals.get(key, 0.0) + _float(value)
+    return totals
+
+
 def _relations(country: ClausewitzBlock) -> List[Dict[str, Any]]:
     manager = country.get_block("relations_manager")
     if manager is None:
@@ -109,76 +125,435 @@ def _relations(country: ClausewitzBlock) -> List[Dict[str, Any]]:
     for relation in manager.get_all("relation"):
         if not isinstance(relation, ClausewitzBlock):
             continue
+        opinion_raw = relation.get("opinion")
+        opinion_val = None
+        if isinstance(opinion_raw, str):
+            opinion_val = _float(opinion_raw)
+        elif isinstance(opinion_raw, ClausewitzBlock):
+            opinion_val = _float(opinion_raw.scalar("value"))
+        trust_val = _float(relation.scalar("trust")) if relation.scalar("trust") is not None else None
         result.append(
             {
                 "country": relation.scalar("country"),
                 "owner": relation.scalar("owner"),
                 "contact": relation.scalar("contact") == "yes",
                 "communications": relation.scalar("communications") == "yes",
-                "trust": relation.scalar("trust"),
-                "opinion": relation.scalar("opinion"),
+                "trust": trust_val,
+                "opinion": opinion_val,
             }
         )
     return result
 
 
-def _planet_from_save(
+def _extract_ethics(country: ClausewitzBlock) -> List[str]:
+    ethos = country.get_block("ethos")
+    if ethos is None:
+        return []
+    ethics: List[str] = []
+    for key, value in ethos.entries:
+        if key == "ethic" and isinstance(value, str):
+            ethics.append(value)
+        elif key == "ethics" and isinstance(value, ClausewitzBlock):
+            for _, item in value.entries:
+                if isinstance(item, str):
+                    ethics.append(item)
+    return ethics
+
+
+def _extract_policies(country: ClausewitzBlock) -> Dict[str, str]:
+    result: Dict[str, str] = {}
+    ap = country.get_block("active_policies")
+    if ap is None:
+        return result
+    for item in ap.anonymous_blocks():
+        policy = item.scalar("policy")
+        selected = item.scalar("selected")
+        if policy and selected:
+            result[policy] = selected
+    return result
+
+
+def _extract_edicts(country: ClausewitzBlock) -> List[str]:
+    result: List[str] = []
+    edicts = country.get_block("edicts")
+    if edicts is None:
+        return result
+    for item in edicts.anonymous_blocks():
+        edict = item.scalar("edict")
+        if edict:
+            result.append(edict)
+    return result
+
+
+def _extract_str_list(block: Optional[ClausewitzBlock]) -> List[str]:
+    if block is None:
+        return []
+    return [v for _, v in block.entries if isinstance(v, str)]
+
+
+def _extract_events(country: ClausewitzBlock) -> List[Dict[str, Any]]:
+    """Extract ONLY player-visible POIs / event chains.
+
+    Hidden engine ``delayed_event`` timers are intentionally omitted so the AI
+    cannot cheat by reading future un-triggered events from the save file.
+    """
+    items: List[Dict[str, Any]] = []
+    events_blk = country.get_block("events")
+    if events_blk is not None:
+        poi_blk = events_blk.get_block("poi")
+        if poi_blk is not None:
+            for poi in poi_blk.anonymous_blocks():
+                items.append(
+                    {
+                        "kind": "poi",
+                        "id": poi.scalar("id") or "",
+                        "name": poi.scalar("name") or "",
+                        "desc": poi.scalar("desc") or "",
+                        "event_chain": poi.scalar("event_chain") or "",
+                    }
+                )
+    return items
+
+
+def _extract_intel_map(country: ClausewitzBlock) -> Dict[str, float]:
+    """Parse Stellaris 4.x ``intel_manager.intel`` entries."""
+    result: Dict[str, float] = {}
+    im = country.get_block("intel_manager")
+    if im is None:
+        return result
+    intel_blk = im.get_block("intel")
+    if intel_blk is None:
+        return result
+    for entry in intel_blk.anonymous_blocks():
+        cid: Optional[str] = None
+        sub: Optional[ClausewitzBlock] = None
+        for _k, v in entry.entries:
+            if isinstance(v, str) and cid is None:
+                cid = v
+            elif isinstance(v, ClausewitzBlock) and sub is None:
+                sub = v
+        if cid is not None and sub is not None:
+            val = sub.scalar("intel")
+            if val is not None:
+                result[cid] = _float(val)
+    return result
+
+
+def _extract_tech_state(country: ClausewitzBlock) -> tuple[List[str], Dict[str, List[str]], Dict[str, Any]]:
+    ts = country.get_block("tech_status")
+    if ts is None:
+        return [], {}, {}
+    researched = [v for v in ts.get_all("technology") if isinstance(v, str)]
+    alternatives: Dict[str, List[str]] = {}
+    alt_blk = ts.get_block("alternatives")
+    if alt_blk is not None:
+        for area in ("physics", "society", "engineering"):
+            ab = alt_blk.get_block(area)
+            if ab is not None:
+                alternatives[area] = _extract_str_list(ab)
+    current: Dict[str, Any] = {}
+    for area in ("physics_queue", "society_queue", "engineering_queue"):
+        qb = ts.get_block(area)
+        if qb is not None:
+            anons = qb.anonymous_blocks()
+            if anons:
+                current[area.replace("_queue", "")] = {
+                    "technology": anons[0].scalar("technology") or "",
+                    "progress": _float(anons[0].scalar("progress")),
+                }
+    return researched, alternatives, current
+
+
+def _extract_planet_4x_or_3x(
     planet_id: str,
     planet_block: ClausewitzBlock,
     owner_id: str,
-    buildings: Optional[ClausewitzBlock],
+    colony_block: Optional[ClausewitzBlock],
+    colony_id: Optional[str],
+    buildings_db: Optional[ClausewitzBlock],
+    districts_db: Optional[ClausewitzBlock],
+    zones_db: Optional[ClausewitzBlock],
     localisation: Optional[Localisation],
 ) -> Planet:
-    designation_key = planet_block.scalar("final_designation") or "unassigned"
+    coord = planet_block.get_block("coordinate")
+    system_id = coord.scalar("origin") if coord is not None else None
+    if system_id == "4294967295":
+        system_id = None
+
+    src = colony_block if colony_block is not None else planet_block
+
+    designation_key = (
+        src.scalar("final_designation")
+        or src.scalar("designation")
+        or planet_block.scalar("final_designation")
+        or "unassigned"
+    )
     designation = DESIGNATION_ALIASES.get(designation_key, designation_key)
 
-    building_ids = [
-        value
-        for _, value in planet_block.get_block("buildings").entries
-        if isinstance(value, str)
-    ] if planet_block.get_block("buildings") else []
+    # Buildings: 3.x stores building IDs directly on planet; 4.x stores them in colony.buildings_cache
+    # (and optionally inside inline zone_slots/zones for older or synthetic saves).
     building_types: List[str] = []
-    for building_id in building_ids:
-        building = buildings.get_block(building_id) if buildings else None
-        if building is not None:
-            building_type = building.scalar("type")
-            if building_type:
-                building_types.append(building_type)
+    seen_bldg_ids: Set[str] = set()
 
-    district_counts = Counter(
-        value
-        for value in planet_block.get_all("district")
-        if isinstance(value, str)
+    def _collect_bldg_ids(blk: Optional[ClausewitzBlock]) -> None:
+        if blk is None:
+            return
+        for _, v in blk.entries:
+            if isinstance(v, str) and v not in seen_bldg_ids:
+                seen_bldg_ids.add(v)
+                b_obj = buildings_db.get_block(v) if buildings_db else None
+                if b_obj is not None:
+                    b_type = b_obj.scalar("type")
+                    if b_type:
+                        building_types.append(b_type)
+
+    _collect_bldg_ids(planet_block.get_block("buildings"))
+    if colony_block is not None:
+        _collect_bldg_ids(colony_block.get_block("buildings"))
+        _collect_bldg_ids(colony_block.get_block("buildings_cache"))
+        zs_blk = colony_block.get_block("zone_slots")
+        if zs_blk is not None and zones_db is not None:
+            for _, zid in zs_blk.entries:
+                if isinstance(zid, str):
+                    z_obj = zones_db.get_block(zid)
+                    if z_obj is not None:
+                        _collect_bldg_ids(z_obj.get_block("buildings"))
+
+    # Districts: 3.x stores repeated `district="district_city"`; 4.x stores IDs in colony.districts={...}
+    # where each districts.<id> entry has `type` and `level` (count).
+    district_counts: Counter[str] = Counter()
+    for val in planet_block.get_all("district"):
+        if isinstance(val, str):
+            district_counts[val] += 1
+
+    if colony_block is not None and districts_db is not None:
+        d_blk = colony_block.get_block("districts")
+        if d_blk is not None:
+            for _, did in d_blk.entries:
+                if not isinstance(did, str):
+                    continue
+                d_obj = districts_db.get_block(did)
+                if d_obj is None:
+                    continue
+                dtype = d_obj.scalar("type")
+                if dtype:
+                    level = max(1, _int(d_obj.scalar("level"), 1))
+                    district_counts[dtype] += level
+                z_blk = d_obj.get_block("zones")
+                if z_blk is not None and zones_db is not None:
+                    for _, zid in z_blk.entries:
+                        if not isinstance(zid, str):
+                            continue
+                        z_obj = zones_db.get_block(zid)
+                        if z_obj is not None:
+                            _collect_bldg_ids(z_obj.get_block("buildings"))
+
+    num_pops = _int(src.get("num_sapient_pops") or src.get("num_pops"))
+    employable = _int(src.get("employable_pops"))
+    auto_blk = colony_block.get_block("automation") if colony_block is not None else None
+    automated = (
+        auto_blk.scalar("enabled") == "yes"
+        if auto_blk is not None
+        else planet_block.scalar("automated_development") == "yes"
     )
 
-    num_pops = _int(planet_block.get("num_sapient_pops"))
-    employable = _int(planet_block.get("employable_pops"))
+    produces = _flat_resources(src.get_block("produces")) if colony_block is not None else {}
+    upkeep = _flat_resources(src.get_block("upkeep")) if colony_block is not None else {}
+
+    notes = [f"raw_designation={designation_key}"]
+    bq = planet_block.get("build_queue")
+    if bq:
+        notes.append(f"build_queue={bq}")
+    last_b = colony_block.scalar("last_building_changed") if colony_block is not None else None
+    if last_b:
+        notes.append(f"last_building={last_b}")
+
     return Planet(
         id=planet_id,
-        name=_resolve_name(
-            planet_block.get_block("name"),
-            localisation,
-            f"planet_{planet_id}",
-        ),
+        name=_resolve_name(planet_block.get_block("name"), localisation, f"planet_{planet_id}"),
         owner_id=owner_id,
         designation=designation,
         buildings=building_types,
         districts=dict(district_counts),
-        stability=_float(planet_block.get("stability"), 0.0),
+        stability=_float(src.get("stability"), 0.0),
         open_jobs=max(0, employable - num_pops),
-        free_housing=_int(planet_block.get("free_housing")),
+        free_housing=_int(src.get("free_housing")),
         planet_class=planet_block.scalar("planet_class") or "",
         size=_int(planet_block.get("planet_size")),
-        crime=_float(planet_block.get("crime")),
-        amenities=_float(planet_block.get("amenities")),
-        free_amenities=_float(planet_block.get("free_amenities")),
-        total_housing=_int(planet_block.get("total_housing")),
+        crime=_float(src.get("crime")),
+        amenities=_float(src.get("amenities")),
+        free_amenities=_float(src.get("free_amenities")),
+        total_housing=_int(src.get("total_housing")),
         num_pops=num_pops,
         employable_pops=employable,
-        automated_development=planet_block.scalar("automated_development") == "yes",
-        notes=[f"raw_designation={designation_key}"]
-        + ([f"build_queue={planet_block.get('build_queue')}"] if planet_block.get("build_queue") else []),
+        automated_development=automated,
+        notes=notes,
+        system_id=system_id,
+        colony_id=colony_id,
+        produces=produces,
+        upkeep=upkeep,
+        ascension_tier=_int(src.get("ascension_tier")),
     )
+
+
+def _extract_trade_deals(root: ClausewitzBlock) -> Dict[str, TradeDeal]:
+    td_root = root.get_block("trade_deal")
+    if td_root is None:
+        return {}
+    deals: Dict[str, TradeDeal] = {}
+    for deal_id, deal_blk in td_root.entries:
+        if deal_id is None or not isinstance(deal_blk, ClausewitzBlock):
+            continue
+        first = deal_blk.get_block("first") or ClausewitzBlock()
+        second = deal_blk.get_block("second") or ClausewitzBlock()
+        c1 = first.scalar("country") or ""
+        c2 = second.scalar("country") or ""
+        if not c1 or not c2:
+            continue
+        deals[deal_id] = TradeDeal(
+            id=deal_id,
+            first_country=c1,
+            second_country=c2,
+            first_monthly=_flat_resources(first.get_block("monthly_resources")),
+            second_monthly=_flat_resources(second.get_block("monthly_resources")),
+            first_instant=_flat_resources(first.get_block("instant_resources")),
+            second_instant=_flat_resources(second.get_block("instant_resources")),
+            date=deal_blk.scalar("date") or "",
+            length=_int(deal_blk.scalar("length")),
+        )
+    return deals
+
+
+def _extract_systems(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, StarSystem]:
+    go_root = root.get_block("galactic_object")
+    if go_root is None:
+        return {}
+
+    starbase_owner_by_sys: Dict[str, str] = {}
+    sb_mgr = root.get_block("starbase_mgr")
+    if sb_mgr is not None:
+        sbs = sb_mgr.get_block("starbases")
+        if sbs is not None:
+            for _, sb in sbs.entries:
+                if not isinstance(sb, ClausewitzBlock):
+                    continue
+                sys_id = sb.scalar("system")
+                owner = sb.scalar("owner")
+                if sys_id and owner:
+                    starbase_owner_by_sys[sys_id] = owner
+
+    # Stellaris 4.x also maps system ownership via galactic_object.<id>.starbase -> starbase_mgr.starbases.<sb_id>
+    sbs_block = sb_mgr.get_block("starbases") if sb_mgr is not None else None
+    planet_map = (root.get_block("planets") or ClausewitzBlock()).get_block("planet") or ClausewitzBlock()
+
+    systems: Dict[str, StarSystem] = {}
+    for sys_id, sys_blk in go_root.entries:
+        if sys_id is None or not isinstance(sys_blk, ClausewitzBlock):
+            continue
+        coord = sys_blk.get_block("coordinate") or ClausewitzBlock()
+        hl_blk = sys_blk.get_block("hyperlane")
+        hyperlanes: List[str] = []
+        if hl_blk is not None:
+            for h in hl_blk.anonymous_blocks():
+                to = h.scalar("to")
+                if to is not None:
+                    hyperlanes.append(to)
+        bypasses = _extract_str_list(sys_blk.get_block("bypasses"))
+        planet_ids = [v for v in sys_blk.get_all("planet") if isinstance(v, str)]
+        flags_blk = sys_blk.get_block("flags")
+        flags = list(flags_blk.keys()) if flags_blk is not None else []
+        owner = starbase_owner_by_sys.get(sys_id)
+        if not owner and sbs_block is not None:
+            sb_id = sys_blk.scalar("starbase")
+            if sb_id and sb_id != "4294967295":
+                sb_obj = sbs_block.get_block(sb_id)
+                if sb_obj is not None:
+                    owner = sb_obj.scalar("owner")
+        if not owner and planet_ids:
+            # In 4.x, primary star's controller matches the system starbase owner
+            star_blk = planet_map.get_block(planet_ids[0])
+            if star_blk is not None:
+                ctrl = star_blk.scalar("controller") or star_blk.scalar("owner")
+                if ctrl and ctrl != "4294967295":
+                    owner = ctrl
+        systems[sys_id] = StarSystem(
+            id=sys_id,
+            name=_resolve_name(sys_blk.get_block("name"), localisation, f"system_{sys_id}"),
+            x=_float(coord.scalar("x")),
+            y=_float(coord.scalar("y")),
+            star_class=sys_blk.scalar("star_class") or "",
+            owner_id=owner,
+            hyperlanes=hyperlanes,
+            bypasses=bypasses,
+            planet_ids=planet_ids,
+            flags=flags,
+        )
+    return systems
+
+
+def _extract_fleets(
+    root: ClausewitzBlock,
+    localisation: Optional[Localisation],
+) -> Dict[str, FleetInfo]:
+    fl_root = root.get_block("fleet")
+    if fl_root is None:
+        return {}
+    fleets: Dict[str, FleetInfo] = {}
+    for fid, fblk in fl_root.entries:
+        if fid is None or not isinstance(fblk, ClausewitzBlock):
+            continue
+        ships_blk = fblk.get_block("ships")
+        ship_count = len(ships_blk.entries) if ships_blk is not None else 0
+        movement = fblk.get_block("movement_manager")
+        sys_id = None
+        if movement is not None:
+            coord = movement.get_block("coordinate")
+            if coord is not None:
+                o = coord.scalar("origin")
+                if o and o != "4294967295":
+                    sys_id = o
+        if sys_id is None:
+            combat = fblk.get_block("combat")
+            if combat is not None:
+                coord = combat.get_block("coordinate")
+                if coord is not None:
+                    o = coord.scalar("origin")
+                    if o and o != "4294967295":
+                        sys_id = o
+        fleets[fid] = FleetInfo(
+            id=fid,
+            name=_resolve_name(fblk.get_block("name"), localisation, f"fleet_{fid}"),
+            owner_id=fblk.scalar("owner") or "",
+            system_id=sys_id,
+            ship_count=ship_count,
+            military_power=_float(fblk.scalar("military_power")),
+            is_civilian=fblk.scalar("civilian") == "yes",
+            stance=fblk.scalar("fleet_stance") or "",
+        )
+    return fleets
+
+
+def _extract_wars(root: ClausewitzBlock, localisation: Optional[Localisation]) -> List[Dict[str, Any]]:
+    war_root = root.get_block("war")
+    if war_root is None:
+        return []
+    wars: List[Dict[str, Any]] = []
+    for wid, wblk in war_root.entries:
+        if wid is None or not isinstance(wblk, ClausewitzBlock):
+            continue
+        wars.append(
+            {
+                "id": wid,
+                "name": _resolve_name(wblk.get_block("name"), localisation, f"war_{wid}"),
+                "start_date": wblk.scalar("start_date") or "",
+                "attacker_war_exhaustion": _float(wblk.scalar("attacker_war_exhaustion")),
+                "defender_war_exhaustion": _float(wblk.scalar("defender_war_exhaustion")),
+            }
+        )
+    return wars
 
 
 def game_state_from_save(
@@ -189,6 +564,7 @@ def game_state_from_save(
     version = root.get("version") or save.meta.get("version") or ""
     date = root.get("date") or save.meta.get("date") or ""
     tick = _int(root.get("tick"))
+    cheated = root.scalar("cheated_on_save") == "yes"
 
     player_country: Optional[str] = None
     player = root.get_block("player")
@@ -201,50 +577,136 @@ def game_state_from_save(
 
     countries = root.get_block("country") or ClausewitzBlock()
     planet_map = (root.get_block("planets") or ClausewitzBlock()).get_block("planet") or ClausewitzBlock()
-    buildings = root.get_block("buildings") or ClausewitzBlock()
+    colony_map = root.get_block("colony") or ClausewitzBlock()
+    buildings_db = root.get_block("buildings") or ClausewitzBlock()
+    districts_db = root.get_block("districts") or ClausewitzBlock()
+    zones_db = root.get_block("zones") or ClausewitzBlock()
+
+    systems = _extract_systems(root, localisation)
+    trade_deals = _extract_trade_deals(root)
+    all_fleets = _extract_fleets(root, localisation)
+    wars = _extract_wars(root, localisation)
+
+    # Index owned fleets by country from country.fleets_manager.owned_fleets or fleet.owner
+    # and attach fleets to star systems.
+    for fleet in all_fleets.values():
+        if fleet.system_id and fleet.system_id in systems:
+            systems[fleet.system_id].fleet_ids.append(fleet.id)
 
     empires: Dict[str, Empire] = {}
     for country_id, country in countries.entries:
         if country_id is None or not isinstance(country, ClausewitzBlock):
             continue
 
-        name = _resolve_name(
-            country.get_block("name"),
-            localisation,
-            f"empire_{country_id}",
-        )
+        name = _resolve_name(country.get_block("name"), localisation, f"empire_{country_id}")
         government = country.get_block("government") or ClausewitzBlock()
-        ethics = [
-            value
-            for key, value in (country.get_block("ethos") or ClausewitzBlock()).entries
-            if key == "ethic" and isinstance(value, str)
-        ]
+        ethics = _extract_ethics(country)
+        civics = _extract_str_list(government.get_block("civics"))
+        origin = government.scalar("origin") or ""
         personality = country.scalar("personality") or ""
+        country_type = country.scalar("type") or "default"
 
         owned_planets: Dict[str, Planet] = {}
         owned_block = country.get_block("owned_planets")
         if owned_block is not None:
             for key, value in owned_block.entries:
-                if key is None and isinstance(value, str):
-                    planet_id = value
-                elif key is not None and isinstance(value, str):
-                    planet_id = value
-                else:
+                if not isinstance(value, str):
                     continue
-                planet_block = planet_map.get_block(planet_id)
+                raw_id = value
+                # In Stellaris 4.x, country.owned_planets holds colony IDs whose
+                # carrier.reference points to the real planets.planet.<id>.
+                colony_block = colony_map.get_block(raw_id)
+                colony_id: Optional[str] = None
+                real_planet_id = raw_id
+                if colony_block is not None:
+                    colony_id = raw_id
+                    carrier = colony_block.get_block("carrier")
+                    if carrier is not None:
+                        ref = carrier.scalar("reference")
+                        if ref:
+                            real_planet_id = ref
+                planet_block = planet_map.get_block(real_planet_id)
                 if planet_block is None:
                     continue
-                owned_planets[planet_id] = _planet_from_save(
-                    planet_id,
+                if colony_block is None:
+                    linked_col = planet_block.scalar("colony")
+                    if linked_col:
+                        cand_col = colony_map.get_block(linked_col)
+                        if cand_col is not None:
+                            colony_block = cand_col
+                            colony_id = linked_col
+                p = _extract_planet_4x_or_3x(
+                    real_planet_id,
                     planet_block,
                     country_id,
-                    buildings,
+                    colony_block,
+                    colony_id,
+                    buildings_db,
+                    districts_db,
+                    zones_db,
                     localisation,
                 )
+                owned_planets[real_planet_id] = p
+                # Infer system ownership from owned colonies when starbase_mgr is absent
+                if p.system_id and p.system_id in systems and not systems[p.system_id].owner_id:
+                    systems[p.system_id].owner_id = country_id
+
+        capital_raw = country.scalar("capital")
+        capital_planet_id = capital_raw
+        if capital_raw:
+            cap_col = colony_map.get_block(capital_raw)
+            if cap_col is not None:
+                cap_carrier = cap_col.get_block("carrier")
+                if cap_carrier is not None and cap_carrier.scalar("reference"):
+                    capital_planet_id = cap_carrier.scalar("reference")
 
         budget = country.get_block("budget") or ClausewitzBlock()
         current = budget.get_block("current_month") or budget.get_block("last_month") or ClausewitzBlock()
-        resources = _aggregate_resources(current.get_block("balance"))
+        monthly_balance = _aggregate_resources(current.get_block("balance"))
+        monthly_income = _aggregate_resources(current.get_block("income"))
+        monthly_expenses = _aggregate_resources(current.get_block("expenses"))
+
+        modules = country.get_block("modules") or ClausewitzBlock()
+        econ_mod = modules.get_block("standard_economy_module") or ClausewitzBlock()
+        stockpiles = _flat_resources(econ_mod.get_block("resources"))
+
+        diplo_mod = modules.get_block("standard_diplomacy_module") or ClausewitzBlock()
+        rivals = _extract_str_list(diplo_mod.get_block("rivals"))
+        casus_belli: List[Dict[str, Any]] = []
+        cb_blk = diplo_mod.get_block("casus_belli")
+        if cb_blk is not None:
+            for cb in cb_blk.anonymous_blocks():
+                casus_belli.append(
+                    {
+                        "type": cb.scalar("type") or "",
+                        "owner": cb.scalar("owner") or "",
+                        "country": cb.scalar("country") or "",
+                    }
+                )
+
+        # Fleets belonging to this country
+        empire_fleets: Dict[str, FleetInfo] = {}
+        fm = country.get_block("fleets_manager")
+        if fm is not None:
+            of = fm.get_block("owned_fleets")
+            if of is not None:
+                for entry in of.anonymous_blocks():
+                    fid = entry.scalar("fleet")
+                    if fid and fid in all_fleets:
+                        fl = all_fleets[fid]
+                        if not fl.owner_id:
+                            fl.owner_id = country_id
+                        empire_fleets[fid] = fl
+
+        trade_deal_ids: List[str] = []
+        td_blk = country.get_block("trade_deals")
+        if td_blk is not None:
+            for entry in td_blk.anonymous_blocks():
+                td_id = entry.scalar("trade_deal")
+                if td_id and td_id in trade_deals:
+                    trade_deal_ids.append(td_id)
+
+        researched_techs, tech_alts, current_research = _extract_tech_state(country)
 
         metrics = {
             "fleet_size": _float(country.get("fleet_size")),
@@ -255,7 +717,16 @@ def game_state_from_save(
             "tech_power": _float(country.get("tech_power")),
             "victory_rank": _float(country.get("victory_rank")),
             "victory_score": _float(country.get("victory_score")),
+            "num_sapient_pops": _float(country.get("num_sapient_pops") or country.get("num_pops")),
         }
+
+        visited_systems = _extract_str_list(country.get_block("visited_objects"))
+        known_hyperlanes = _extract_str_list(country.get_block("hyperlane_systems"))
+        visible_fleets = _extract_str_list(country.get_block("sensor_range_fleets"))
+        intel_map = _extract_intel_map(country)
+        fc_blk = country.get_block("first_contact")
+        fc_contacts = fc_blk.get_block("contacts") if fc_blk is not None else None
+        fc_count = len(fc_contacts.entries) if fc_contacts is not None else 0
 
         empires[country_id] = Empire(
             id=country_id,
@@ -267,15 +738,48 @@ def game_state_from_save(
                 values=ethics,
             ),
             planets=owned_planets,
-            resources=resources,
+            resources=monthly_balance,
             ethics=ethics,
             government=government.scalar("type") or "",
             authority=government.scalar("authority") or "",
             personality=personality,
-            capital_planet_id=country.scalar("capital"),
+            capital_planet_id=capital_planet_id,
             metrics=metrics,
             relations=_relations(country),
+            stockpiles=stockpiles,
+            monthly_income=monthly_income,
+            monthly_expenses=monthly_expenses,
+            monthly_balance=monthly_balance,
+            civics=civics,
+            origin=origin,
+            active_policies=_extract_policies(country),
+            policy_flags=_extract_str_list(country.get_block("policy_flags")),
+            edicts=_extract_edicts(country),
+            traditions=_extract_str_list(country.get_block("traditions")),
+            ascension_perks=_extract_str_list(country.get_block("ascension_perks")),
+            researched_techs=researched_techs,
+            tech_alternatives=tech_alts,
+            current_research=current_research,
+            active_events=_extract_events(country),
+            fleets=empire_fleets,
+            trade_deal_ids=trade_deal_ids,
+            rivals=rivals,
+            casus_belli=casus_belli,
+            is_ai=(country_id != player_country),
+            country_type=country_type,
+            starbase_capacity=_int(country.get("starbase_capacity")),
+            starbase_capacity_used=_int(country.get("starbase_capacity_used")),
+            visited_systems=visited_systems,
+            known_hyperlane_systems=known_hyperlanes,
+            visible_fleet_ids=visible_fleets,
+            intel_by_country=intel_map,
+            first_contact_count=fc_count,
         )
+
+    # Mark chokepoints on systems graph
+    from .galaxy import annotate_galaxy_topology
+
+    annotate_galaxy_topology(systems)
 
     return GameState(
         turn=0,
@@ -284,4 +788,8 @@ def game_state_from_save(
         tick=tick,
         player_id=player_country,
         game_version=str(version),
+        systems=systems,
+        trade_deals=trade_deals,
+        wars=wars,
+        cheated_on_save=cheated,
     )

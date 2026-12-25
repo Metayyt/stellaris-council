@@ -15,7 +15,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 Value = Any  # str or ClausewitzBlock
 
@@ -268,7 +268,58 @@ class SaveFile:
         }
 
 
-def read_save(path: Path, parse_gamestate: bool = True) -> SaveFile:
+DEFAULT_FAST_SECTIONS: Set[str] = {
+    "version",
+    "name",
+    "date",
+    "tick",
+    "player",
+    "country",
+    "colony",
+    "planets",
+    "galactic_object",
+    "starbase_mgr",
+    "buildings",
+    "districts",
+    "trade_deal",
+    "agreements",
+    "war",
+    "situations",
+    "galactic_community",
+    "market",
+    "cheated_on_save",
+}
+
+_TOP_SECTION_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=", re.M)
+
+
+def slice_top_level_sections(text: str, wanted: Set[str]) -> str:
+    """Extract only requested top-level Clausewitz sections quickly.
+
+    Uses a C-accelerated regex scan over column-0 ``key=`` headers instead of
+    a Python character-by-character brace loop, giving massive speedup on
+    50+ MB Stellaris 4.x gamestate files.
+    """
+    matches = list(_TOP_SECTION_RE.finditer(text))
+    if not matches:
+        return ""
+    parts: List[str] = []
+    n = len(text)
+    for idx, match in enumerate(matches):
+        key = match.group(1)
+        if key not in wanted:
+            continue
+        start = match.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else n
+        parts.append(text[start:end])
+    return "\n".join(parts)
+
+
+def read_save(
+    path: Path,
+    parse_gamestate: bool = True,
+    sections: Optional[Set[str]] = None,
+) -> SaveFile:
     path = Path(path)
     try:
         with zipfile.ZipFile(path) as archive:
@@ -282,11 +333,21 @@ def read_save(path: Path, parse_gamestate: bool = True) -> SaveFile:
     except zipfile.BadZipFile as exc:
         raise SaveFormatError(f"{path} is not a ZIP-based Stellaris save") from exc
 
+    if gamestate_text and sections is not None:
+        gamestate_text = slice_top_level_sections(gamestate_text, sections)
+
     return SaveFile(
         path=path,
         meta=parse_clausewitz(meta_text) if meta_text else ClausewitzBlock(),
         gamestate=parse_clausewitz(gamestate_text) if gamestate_text else ClausewitzBlock(),
     )
+
+
+def read_save_fast(
+    path: Path, sections: Optional[Set[str]] = None
+) -> SaveFile:
+    """Fast save reader that only parses governance-relevant top-level sections."""
+    return read_save(path, parse_gamestate=True, sections=sections or DEFAULT_FAST_SECTIONS)
 
 
 def find_bundled_save(game_dir: Path) -> Optional[Path]:

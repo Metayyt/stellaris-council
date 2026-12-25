@@ -22,6 +22,76 @@ class Persona:
 
 
 @dataclass
+class TradeDeal:
+    """A monthly recurring diplomatic trade deal between two empires."""
+
+    id: str
+    first_country: str
+    second_country: str
+    first_monthly: Dict[str, float] = field(default_factory=dict)
+    second_monthly: Dict[str, float] = field(default_factory=dict)
+    date: str = ""
+    length: int = 0
+    first_instant: Dict[str, float] = field(default_factory=dict)
+    second_instant: Dict[str, float] = field(default_factory=dict)
+
+    def outflow_for(self, empire_id: str) -> Dict[str, float]:
+        if empire_id == self.first_country:
+            return dict(self.first_monthly)
+        if empire_id == self.second_country:
+            return dict(self.second_monthly)
+        return {}
+
+    def inflow_for(self, empire_id: str) -> Dict[str, float]:
+        if empire_id == self.first_country:
+            return dict(self.second_monthly)
+        if empire_id == self.second_country:
+            return dict(self.first_monthly)
+        return {}
+
+    def counterparty_for(self, empire_id: str) -> Optional[str]:
+        if empire_id == self.first_country:
+            return self.second_country
+        if empire_id == self.second_country:
+            return self.first_country
+        return None
+
+
+@dataclass
+class StarSystem:
+    """One star system node in the galaxy hyperlane graph."""
+
+    id: str
+    name: str
+    x: float = 0.0
+    y: float = 0.0
+    star_class: str = ""
+    owner_id: Optional[str] = None
+    hyperlanes: List[str] = field(default_factory=list)
+    bypasses: List[str] = field(default_factory=list)
+    planet_ids: List[str] = field(default_factory=list)
+    fleet_ids: List[str] = field(default_factory=list)
+    is_chokepoint: bool = False
+    border_neighbors: List[str] = field(default_factory=list)
+    flags: List[str] = field(default_factory=list)
+    visibility: str = "full"  # "full" | "sensor_fringe"
+
+
+@dataclass
+class FleetInfo:
+    """Compact telemetry for one fleet."""
+
+    id: str
+    name: str
+    owner_id: str
+    system_id: Optional[str] = None
+    ship_count: int = 0
+    military_power: float = 0.0
+    is_civilian: bool = False
+    stance: str = ""
+
+
+@dataclass
 class Planet:
     id: str
     name: str
@@ -42,6 +112,13 @@ class Planet:
     employable_pops: int = 0
     automated_development: bool = False
     notes: List[str] = field(default_factory=list)
+    # Stellaris 4.x extended telemetry
+    system_id: Optional[str] = None
+    colony_id: Optional[str] = None
+    produces: Dict[str, float] = field(default_factory=dict)
+    upkeep: Dict[str, float] = field(default_factory=dict)
+    ascension_tier: int = 0
+    build_queue_summary: List[str] = field(default_factory=list)
 
     def has_building(self, building: str) -> bool:
         return building in self.buildings
@@ -65,6 +142,38 @@ class Empire:
     metrics: Dict[str, float] = field(default_factory=dict)
     relations: List[Dict[str, Any]] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    # Stellaris 4.x extended empire telemetry
+    stockpiles: Dict[str, float] = field(default_factory=dict)
+    monthly_income: Dict[str, float] = field(default_factory=dict)
+    monthly_expenses: Dict[str, float] = field(default_factory=dict)
+    monthly_balance: Dict[str, float] = field(default_factory=dict)
+    civics: List[str] = field(default_factory=list)
+    origin: str = ""
+    active_policies: Dict[str, str] = field(default_factory=dict)
+    policy_flags: List[str] = field(default_factory=list)
+    edicts: List[str] = field(default_factory=list)
+    traditions: List[str] = field(default_factory=list)
+    ascension_perks: List[str] = field(default_factory=list)
+    researched_techs: List[str] = field(default_factory=list)
+    tech_alternatives: Dict[str, List[str]] = field(default_factory=dict)
+    current_research: Dict[str, Any] = field(default_factory=dict)
+    active_events: List[Dict[str, Any]] = field(default_factory=list)
+    situations: List[Dict[str, Any]] = field(default_factory=list)
+    fleets: Dict[str, FleetInfo] = field(default_factory=dict)
+    trade_deal_ids: List[str] = field(default_factory=list)
+    rivals: List[str] = field(default_factory=list)
+    agreements: List[Dict[str, Any]] = field(default_factory=list)
+    casus_belli: List[Dict[str, Any]] = field(default_factory=list)
+    is_ai: bool = True
+    country_type: str = "default"
+    starbase_capacity: int = 0
+    starbase_capacity_used: int = 0
+    # Fog-of-war & intel telemetry
+    visited_systems: List[str] = field(default_factory=list)
+    known_hyperlane_systems: List[str] = field(default_factory=list)
+    visible_fleet_ids: List[str] = field(default_factory=list)
+    intel_by_country: Dict[str, float] = field(default_factory=dict)
+    first_contact_count: int = 0
 
     def planet(self, planet_id: str) -> Planet:
         if planet_id not in self.planets:
@@ -129,6 +238,13 @@ class GameState:
     tick: int = 0
     player_id: Optional[str] = None
     game_version: str = ""
+    # Galaxy & campaign-level state
+    systems: Dict[str, StarSystem] = field(default_factory=dict)
+    trade_deals: Dict[str, TradeDeal] = field(default_factory=dict)
+    wars: List[Dict[str, Any]] = field(default_factory=list)
+    paused: Optional[bool] = None
+    speed: Optional[int] = None
+    cheated_on_save: bool = False
 
     def planet(self, planet_id: str) -> Planet:
         for empire in self.empires.values():

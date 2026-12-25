@@ -1,0 +1,777 @@
+{
+  "arm64_slice_offset": "0x346c000",
+  "arm64_slice_size": "0x36b3538",
+  "binary": "/Users/yuyuetao/Library/Application Support/Steam/steamapps/common/Stellaris/stellaris.app/Contents/MacOS/stellaris",
+  "commands": {
+    "CAddBuildableToQueueCommand": {
+      "alloc_size": 48,
+      "factory_rva": 15264400,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 44,
+          "offset_hex": "0x2c",
+          "token": 16613,
+          "token_hex": "0x40e5"
+        }
+      ],
+      "name": "CAddBuildableToQueueCommand",
+      "slot_clone": 15264376,
+      "slot_dtor_del": 15250648,
+      "slot_execute": 15251680,
+      "slot_get_type": 15264368,
+      "slot_is_valid": 15250732,
+      "slot_write_members": 15252068,
+      "token": 15925,
+      "vtable_rva": 54001480
+    },
+    "CAddEdictCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1465668,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 72,
+          "offset_hex": "0x48",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 27,
+          "token_hex": "0x001b"
+        }
+      ],
+      "name": "CAddEdictCommand",
+      "slot_clone": 1465636,
+      "slot_dtor_del": 1465540,
+      "slot_execute": 1383556,
+      "slot_get_type": 1465628,
+      "slot_is_valid": 1383912,
+      "slot_write_members": 1384632,
+      "token": 12138,
+      "vtable_rva": 53140568
+    },
+    "CAddMonthlyTradeCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1765392,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13315,
+          "token_hex": "0x3403"
+        }
+      ],
+      "name": "CAddMonthlyTradeCommand",
+      "slot_clone": 1765392,
+      "slot_dtor_del": 1765380,
+      "slot_execute": 1753508,
+      "slot_get_type": 1765384,
+      "slot_is_valid": 1751112,
+      "slot_write_members": 1751028,
+      "token": 13310,
+      "vtable_rva": 53177224
+    },
+    "CAutoResearchTechnologyCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1462992,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CAutoResearchTechnologyCommand",
+      "slot_clone": 1462992,
+      "slot_dtor_del": 1462980,
+      "slot_execute": 1357208,
+      "slot_get_type": 1462984,
+      "slot_is_valid": 1357532,
+      "slot_write_members": 1357308,
+      "token": 16006,
+      "vtable_rva": 53137032
+    },
+    "CCancelResearchTechnologyCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1462872,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11574,
+          "token_hex": "0x2d36"
+        }
+      ],
+      "name": "CCancelResearchTechnologyCommand",
+      "slot_clone": 1462872,
+      "slot_dtor_del": 1462860,
+      "slot_execute": 1356672,
+      "slot_get_type": 1462864,
+      "slot_is_valid": 1356960,
+      "slot_write_members": 1356768,
+      "token": 13181,
+      "vtable_rva": 53136824
+    },
+    "CChangeGovernmentCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1463596,
+      "fields": [
+        {
+          "kind": "u32",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11601,
+          "token_hex": "0x2d51"
+        },
+        {
+          "kind": "ptr",
+          "offset": 48,
+          "offset_hex": "0x30",
+          "token": 14616,
+          "token_hex": "0x3918"
+        }
+      ],
+      "name": "CChangeGovernmentCommand",
+      "slot_clone": 1463596,
+      "slot_dtor_del": 1463512,
+      "slot_execute": 1361936,
+      "slot_get_type": 1463588,
+      "slot_is_valid": 1363196,
+      "slot_write_members": 1362184,
+      "token": 11603,
+      "vtable_rva": 53137864
+    },
+    "CCountryActivateAscensionPerkCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1462304,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 65,
+          "token_hex": "0x0041"
+        }
+      ],
+      "name": "CCountryActivateAscensionPerkCommand",
+      "slot_clone": 1462304,
+      "slot_dtor_del": 1462292,
+      "slot_execute": 1424640,
+      "slot_get_type": 1462296,
+      "slot_is_valid": 1424536,
+      "slot_write_members": 1423740,
+      "token": 14454,
+      "vtable_rva": 53147224
+    },
+    "CCountryActivateTraditionCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1462184,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 65,
+          "token_hex": "0x0041"
+        }
+      ],
+      "name": "CCountryActivateTraditionCommand",
+      "slot_clone": 1462184,
+      "slot_dtor_del": 1462172,
+      "slot_execute": 1423264,
+      "slot_get_type": 1462176,
+      "slot_is_valid": 1423168,
+      "slot_write_members": 1422372,
+      "token": 14345,
+      "vtable_rva": 53147016
+    },
+    "CDecreaseGameSpeedCommand": {
+      "alloc_size": 32,
+      "factory_rva": 14580572,
+      "fields": [],
+      "name": "CDecreaseGameSpeedCommand",
+      "slot_clone": 14580572,
+      "slot_dtor_del": 14580560,
+      "slot_execute": 14577984,
+      "slot_get_type": 14580564,
+      "slot_is_valid": 14578012,
+      "slot_write_members": 14580660,
+      "token": 16427,
+      "vtable_rva": 53981864
+    },
+    "CDiploActionProposeCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1600800,
+      "fields": [],
+      "name": "CDiploActionProposeCommand",
+      "slot_clone": 1600800,
+      "slot_dtor_del": 1600728,
+      "slot_execute": 1592588,
+      "slot_get_type": 1600792,
+      "slot_is_valid": 1592884,
+      "slot_write_members": 1592680,
+      "token": 12602,
+      "vtable_rva": 53161216
+    },
+    "CDiploActionRespondCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1600944,
+      "fields": [
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11,
+          "token_hex": "0x000b"
+        }
+      ],
+      "name": "CDiploActionRespondCommand",
+      "slot_clone": 1600944,
+      "slot_dtor_del": 1600932,
+      "slot_execute": 1593276,
+      "slot_get_type": 1600936,
+      "slot_is_valid": 1593436,
+      "slot_write_members": 1593320,
+      "token": 12603,
+      "vtable_rva": 53161424
+    },
+    "CEnactDecisionCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1814092,
+      "fields": [
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11169,
+          "token_hex": "0x2ba1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 48,
+          "offset_hex": "0x30",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        }
+      ],
+      "name": "CEnactDecisionCommand",
+      "slot_clone": 1814092,
+      "slot_dtor_del": 1814080,
+      "slot_execute": 1785512,
+      "slot_get_type": 1814084,
+      "slot_is_valid": 1786196,
+      "slot_write_members": 1787128,
+      "token": 11176,
+      "vtable_rva": 53180112
+    },
+    "CFireLeaderCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1464564,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 16519,
+          "token_hex": "0x4087"
+        }
+      ],
+      "name": "CFireLeaderCommand",
+      "slot_clone": 1464564,
+      "slot_dtor_del": 1464552,
+      "slot_execute": 1376164,
+      "slot_get_type": 1464556,
+      "slot_is_valid": 1376508,
+      "slot_write_members": 1377732,
+      "token": 12006,
+      "vtable_rva": 53139528
+    },
+    "CHireLeaderCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1464332,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 16519,
+          "token_hex": "0x4087"
+        }
+      ],
+      "name": "CHireLeaderCommand",
+      "slot_clone": 1464332,
+      "slot_dtor_del": 1464320,
+      "slot_execute": 1374088,
+      "slot_get_type": 1464324,
+      "slot_is_valid": 1374280,
+      "slot_write_members": 1374528,
+      "token": 16629,
+      "vtable_rva": 53139112
+    },
+    "CIncreaseGameSpeedCommand": {
+      "alloc_size": 32,
+      "factory_rva": 14580452,
+      "fields": [],
+      "name": "CIncreaseGameSpeedCommand",
+      "slot_clone": 14580452,
+      "slot_dtor_del": 14580440,
+      "slot_execute": 14577948,
+      "slot_get_type": 14580444,
+      "slot_is_valid": 14577976,
+      "slot_write_members": 14580540,
+      "token": 16426,
+      "vtable_rva": 53981608
+    },
+    "CMarketBuyResourceCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1765120,
+      "fields": [
+        {
+          "kind": "u32",
+          "offset": 56,
+          "offset_hex": "0x38",
+          "token": 11657,
+          "token_hex": "0x2d89"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13314,
+          "token_hex": "0x3402"
+        }
+      ],
+      "name": "CMarketBuyResourceCommand",
+      "slot_clone": 1765120,
+      "slot_dtor_del": 1765108,
+      "slot_execute": 1749460,
+      "slot_get_type": 1765112,
+      "slot_is_valid": 1749340,
+      "slot_write_members": 1749852,
+      "token": 13303,
+      "vtable_rva": 53176808
+    },
+    "CMarketSellResourceCommand": {
+      "alloc_size": 64,
+      "factory_rva": 1765256,
+      "fields": [
+        {
+          "kind": "u32",
+          "offset": 56,
+          "offset_hex": "0x38",
+          "token": 11657,
+          "token_hex": "0x2d89"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13314,
+          "token_hex": "0x3402"
+        }
+      ],
+      "name": "CMarketSellResourceCommand",
+      "slot_clone": 1765256,
+      "slot_dtor_del": 1765244,
+      "slot_execute": 1750296,
+      "slot_get_type": 1765248,
+      "slot_is_valid": 1750152,
+      "slot_write_members": 1750680,
+      "token": 13304,
+      "vtable_rva": 53177016
+    },
+    "CMoveCapitalCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1461044,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 14702,
+          "token_hex": "0x396e"
+        }
+      ],
+      "name": "CMoveCapitalCommand",
+      "slot_clone": 1461044,
+      "slot_dtor_del": 1461032,
+      "slot_execute": 1415476,
+      "slot_get_type": 1461036,
+      "slot_is_valid": 1415680,
+      "slot_write_members": 1415900,
+      "token": 14234,
+      "vtable_rva": 53152232
+    },
+    "CReinforceFleetCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1967024,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 15238,
+          "token_hex": "0x3b86"
+        }
+      ],
+      "name": "CReinforceFleetCommand",
+      "slot_clone": 1967024,
+      "slot_dtor_del": 1967012,
+      "slot_execute": 1932148,
+      "slot_get_type": 1967016,
+      "slot_is_valid": 1930268,
+      "slot_write_members": 1933024,
+      "token": 15242,
+      "vtable_rva": 53195696
+    },
+    "CRemoveEdictCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1466148,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 72,
+          "offset_hex": "0x48",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 27,
+          "token_hex": "0x001b"
+        }
+      ],
+      "name": "CRemoveEdictCommand",
+      "slot_clone": 1466116,
+      "slot_dtor_del": 1466020,
+      "slot_execute": 1385436,
+      "slot_get_type": 1466108,
+      "slot_is_valid": 1385792,
+      "slot_write_members": 1386556,
+      "token": 13925,
+      "vtable_rva": 53140776
+    },
+    "CRemoveMonthlyTradeCommand": {
+      "alloc_size": 80,
+      "factory_rva": 1765548,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 13315,
+          "token_hex": "0x3403"
+        }
+      ],
+      "name": "CRemoveMonthlyTradeCommand",
+      "slot_clone": 1765548,
+      "slot_dtor_del": 1765536,
+      "slot_execute": 1753888,
+      "slot_get_type": 1765540,
+      "slot_is_valid": 1753880,
+      "slot_write_members": 1753796,
+      "token": 13311,
+      "vtable_rva": 53177432
+    },
+    "CResearchTechnologyCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1462752,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11574,
+          "token_hex": "0x2d36"
+        }
+      ],
+      "name": "CResearchTechnologyCommand",
+      "slot_clone": 1462752,
+      "slot_dtor_del": 1462740,
+      "slot_execute": 1355624,
+      "slot_get_type": 1462744,
+      "slot_is_valid": 1356348,
+      "slot_write_members": 1355720,
+      "token": 11573,
+      "vtable_rva": 53136616
+    },
+    "CSelectEventOptionCommand": {
+      "alloc_size": 416,
+      "factory_rva": 5310048,
+      "fields": [
+        {
+          "kind": "u32",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 440,
+          "token_hex": "0x01b8"
+        },
+        {
+          "kind": "u32",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 16431,
+          "token_hex": "0x402f"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 48,
+          "offset_hex": "0x30",
+          "token": 11446,
+          "token_hex": "0x2cb6"
+        },
+        {
+          "kind": "u32",
+          "offset": 36,
+          "offset_hex": "0x24",
+          "token": 11,
+          "token_hex": "0x000b"
+        },
+        {
+          "kind": "u32",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 16540,
+          "token_hex": "0x409c"
+        }
+      ],
+      "name": "CSelectEventOptionCommand",
+      "slot_clone": 5310048,
+      "slot_dtor_del": 5309992,
+      "slot_execute": 5305040,
+      "slot_get_type": 5310040,
+      "slot_is_valid": 5307544,
+      "slot_write_members": 5307288,
+      "token": 11476,
+      "vtable_rva": 53448312
+    },
+    "CSetColonyTypeCommand": {
+      "alloc_size": 48,
+      "factory_rva": 1814436,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 14702,
+          "token_hex": "0x396e"
+        },
+        {
+          "kind": "ptr",
+          "offset": 40,
+          "offset_hex": "0x28",
+          "token": 10997,
+          "token_hex": "0x2af5"
+        }
+      ],
+      "name": "CSetColonyTypeCommand",
+      "slot_clone": 1814436,
+      "slot_dtor_del": 1814424,
+      "slot_execute": 1793648,
+      "slot_get_type": 1814428,
+      "slot_is_valid": 1793800,
+      "slot_write_members": 1794048,
+      "token": 11036,
+      "vtable_rva": 53180736
+    },
+    "CSetPolicyCommand": {
+      "alloc_size": 56,
+      "factory_rva": 1466908,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 48,
+          "offset_hex": "0x30",
+          "token": 11441,
+          "token_hex": "0x2cb1"
+        },
+        {
+          "kind": "ptr",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 12676,
+          "token_hex": "0x3184"
+        }
+      ],
+      "name": "CSetPolicyCommand",
+      "slot_clone": 1466908,
+      "slot_dtor_del": 1466896,
+      "slot_execute": 1388616,
+      "slot_get_type": 1466900,
+      "slot_is_valid": 1388708,
+      "slot_write_members": 1388952,
+      "token": 12159,
+      "vtable_rva": 53141192
+    },
+    "CSetSituationApproachCommand": {
+      "alloc_size": 72,
+      "factory_rva": 1474728,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11809,
+          "token_hex": "0x2e21"
+        },
+        {
+          "kind": "ref_or_obj",
+          "offset": 32,
+          "offset_hex": "0x20",
+          "token": 220,
+          "token_hex": "0x00dc"
+        }
+      ],
+      "name": "CSetSituationApproachCommand",
+      "slot_clone": 1474728,
+      "slot_dtor_del": 1474632,
+      "slot_execute": 1454052,
+      "slot_get_type": 1474720,
+      "slot_is_valid": 1453256,
+      "slot_write_members": 1452464,
+      "token": 16895,
+      "vtable_rva": 53151176
+    },
+    "CSwitchFleetStanceCommand": {
+      "alloc_size": 40,
+      "factory_rva": 1965224,
+      "fields": [
+        {
+          "kind": "ref_or_obj",
+          "offset": 28,
+          "offset_hex": "0x1c",
+          "token": 11388,
+          "token_hex": "0x2c7c"
+        }
+      ],
+      "name": "CSwitchFleetStanceCommand",
+      "slot_clone": 1965224,
+      "slot_dtor_del": 1965212,
+      "slot_execute": 1904336,
+      "slot_get_type": 1965216,
+      "slot_is_valid": 1904424,
+      "slot_write_members": 1904608,
+      "token": 12955,
+      "vtable_rva": 53192160
+    }
+  },
+  "functions": {
+    "ConsoleCmdMgrCreate": "0x271f92c",
+    "ConsoleCmdMgrExecute": "0x271fef4",
+    "OperatorNew": "0x2bdba6c",
+    "PdxStringFreeHeap": "0x273b5e0",
+    "PdxStringInitFromCStr": "0x274ae50",
+    "PostCommand": "0x7b04c4",
+    "SplitConsoleLine": "0x1e1814"
+  },
+  "globals": {
+    "kConsoleCmdMgrPtr": "0x3600738",
+    "kCountryPoolPtr": "0x35a9f68",
+    "kFleetPoolPtr": "0x35aa650",
+    "kGalObjPoolPtr": "0x35aa848",
+    "kGameStatePtr": "0x35f81f8",
+    "kInGameIdlerPtr": "0x35f81e0",
+    "kPdxStringVtable": "0x329a360"
+  },
+  "lc_uuid": "7187791D-5227-3B7C-A4D1-E39760ED1DA2",
+  "offsets": {
+    "kGameStateNumPlayers": "0x24",
+    "kGameStateSubTick": "0x8",
+    "kIdlerExiting": "0xa48",
+    "kIdlerGamePaused": "0x584",
+    "kIdlerGameSpeed": "0x580",
+    "kIdlerInMidTick": "0x5b8",
+    "kIdlerViewedSystem": "0x47c"
+  },
+  "schema_version": 1,
+  "target": "macos_arm64_v462_9281",
+  "text_vmaddr": "0x100000000",
+  "total_command_rtti_count": 321
+}

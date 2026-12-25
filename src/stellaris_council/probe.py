@@ -102,9 +102,16 @@ def probe_install(game_dir: Optional[Path] = None) -> Dict[str, Any]:
             "codesign": _codesign_summary(executable),
         }
 
-    user_data = Path(str(launcher.get("gameDataPath", "~/Documents/Paradox Interactive/Stellaris"))).expanduser()
+    user_data = Path(
+        str(launcher.get("gameDataPath", "~/Documents/Paradox Interactive/Stellaris"))
+    ).expanduser()
     save_dir = user_data / "save games"
-    saves = sorted(save_dir.glob("*.sav"), key=lambda path: path.stat().st_mtime) if save_dir.exists() else []
+    # Stellaris stores campaign saves inside subdirectories (e.g. save games/_-1633469658/*.sav).
+    saves = (
+        sorted(save_dir.rglob("*.sav"), key=lambda path: path.stat().st_mtime)
+        if save_dir.exists()
+        else []
+    )
     bundled = find_bundled_save(game_dir)
 
     return {
@@ -123,6 +130,7 @@ def probe_install(game_dir: Optional[Path] = None) -> Dict[str, Any]:
         "save_dir_exists": save_dir.exists(),
         "save_count": len(saves),
         "newest_save": str(saves[-1]) if saves else None,
+        "saves": [str(p) for p in saves[-20:]],
         "bundled_save": str(bundled) if bundled else None,
     }
 

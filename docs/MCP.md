@@ -1,33 +1,26 @@
-# Read-only MCP server
+# Stellaris Council MCP Server
 
-The `mcp` command exposes the save snapshot as a Model Context Protocol server
-over stdio. It is **read-only**: no tool in this server can execute a game
-action.
+Stellaris Council exposes a standard **MCP (Model Context Protocol)** server over
+both **stdio** and **HTTP JSON-RPC 2.0**, so you can plug it into Cursor, Codex,
+Gemini CLI, Windsurf, or any MCP-compatible AI agent.
 
-## Start it
+By default, **strict Fog-of-War masking** is enabled: uncontacted empires,
+unexplored deep-space systems, AI stockpiles, hidden `delayed_event` timers, and
+exact power numbers below `intel >= 90` are masked out so the agent cannot cheat
+by reading spoilers from save files.
 
-```bash
-cd /Users/yuyuetao/Documents/game/stellaris-council
-PYTHONPATH=src python3 -m stellaris_council mcp --save "/path/to/save.sav"
-```
+## Modes
 
-If `--save` is omitted, the server resolves a save in this order:
+| Mode | Command / Endpoint | Capabilities |
+|---|---|---|
+| Read-only (default) | `python3 -m stellaris_council mcp` | Fog-masked reads, galaxy topology, trade safety, event/Wiki lookup |
+| Full Control (`--control`) | `python3 -m stellaris_council mcp --control` | All read tools + guarded writes (policies, edicts, research, colony directives, clock, Paradox Launcher) |
+| Live HTTP MCP | `POST http://127.0.0.1:8765/mcp` | Available automatically whenever `Stellaris Council.app` or `stellaris-council ui` is open |
 
-1. `STELLARIS_SAVE`
-2. the newest `.sav` in the game's user save directory
-3. the bundled `curated_save_games/tutorial.sav`
+All control mutations pass through `EconomyAndTradeGuard` (preventing mid-month
+trade-deal cancellation) and single-player safety checks.
 
-Useful environment variables:
-
-| Variable | Meaning |
-|---|---|
-| `STELLARIS_GAME_DIR` | Stellaris installation directory |
-| `STELLARIS_SAVE` | Explicit `.sav` path |
-| `STELLARIS_LANGUAGE` | Localisation language, default `english` |
-
-## MCP client configuration
-
-For a development checkout:
+## External Agent Configuration (`stdio` with full control)
 
 ```json
 {
@@ -38,53 +31,31 @@ For a development checkout:
         "-m",
         "stellaris_council",
         "mcp",
-        "--save",
-        "/Users/you/Documents/Paradox Interactive/Stellaris/save games/latest.sav"
+        "--control"
       ],
       "env": {
-        "PYTHONPATH": "/Users/you/Documents/game/stellaris-council/src"
+        "PYTHONPATH": "/Users/yuyuetao/Documents/game/stellaris-council/src"
       }
     }
   }
 }
 ```
 
-If the package is installed with `pip install -e .`, use
-`stellaris-council mcp --save ...` as the command instead.
+Pass `--no-fog` only if you intentionally want raw unmasked observer data.
 
-## Tools
+## Read Tools
 
-| Tool | Arguments | Result |
-|---|---|---|
-| `get_state` | `include_empires`, `include_planets` | Date, version, player id, empire/planet counts |
-| `list_empires` | none | All empire ids, names, planet counts |
-| `get_player` | `include_planets` | Player empire |
-| `get_empire` | `empire_id`, `include_planets` | One empire; defaults to player |
-| `get_planets` | `empire_id` | All planets owned by an empire |
-| `get_planet` | `planet_id` | One planet |
-| `get_relations` | `empire_id` | Relation records |
-| `reload_state` | none | Re-read the save and replace the cache |
+- `get_state`, `list_empires`, `get_player`, `get_empire`, `get_planets`, `get_planet`, `get_relations`, `reload_state`
+- `get_galaxy_map`, `get_system`, `get_ai_empires`
+- `get_trade_safety`, `get_policies_and_edicts`, `get_research_options`
+- `lookup_event`, `lookup_mechanic`, `lookup_wiki`
+- `get_bridge_status`, `get_governing_doctrine`
 
-The state is loaded lazily on the first tool call and cached. Call
-`reload_state` after the save changes.
+## Control Tools (`--control` / `POST /mcp`)
 
-## Protocol
-
-- JSON-RPC 2.0 over newline-delimited stdio.
-- `initialize` negotiates a protocol version from the client's request.
-- `tools/list` and `tools/call` are implemented.
-- Notifications receive no response.
-- No write tools, no prompts, and no MCP resources yet.
-
-## Example session
-
-```text
-initialize
-tools/list
-tools/call get_state {"include_empires": true}
-tools/call get_player {"include_planets": true}
-tools/call get_planet {"planet_id": "3"}
-```
-
-Tool errors (for example an unknown empire id) are returned as tool results
-with `isError: true`, not as protocol errors.
+- `set_governing_doctrine`
+- `apply_planet_directive`, `queue_planet_construction`, `enact_planet_decision`
+- `set_policy`, `toggle_edict`, `select_research`, `activate_tradition_or_perk`
+- `control_game_clock` (`pause` / `resume` / `speed` / `sync`)
+- `open_paradox_launcher`
+- `list_pending_actions`, `approve_pending_action`, `reject_pending_action`

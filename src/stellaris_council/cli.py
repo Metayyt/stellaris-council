@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .advisor import EmpireStrategist
 from .demo import build_demo_council, format_history, format_planets
 from .localisation import Localisation
 from .mcp_server import McpServer, StateStore, run_stdio
+from .native_bridge import NativeMacBridge
+from .pdx_launcher import launch_paradox_launcher
 from .probe import detect_game_dir, probe_install, probe_save
 from .save_adapter import game_state_from_save
-from .savefile import find_bundled_save, read_save
+from .savefile import find_bundled_save, read_save, read_save_fast
 from .views import player_view, state_view
+from .web_ui import run_ui
 
 
 def _print_json(data: object) -> None:
@@ -21,7 +26,7 @@ def _print_json(data: object) -> None:
 
 
 def _load_state(save_path: Path, language: str):
-    save = read_save(save_path)
+    save = read_save_fast(save_path)
     game_dir = detect_game_dir()
     localisation = Localisation.from_game_dir(game_dir, language) if game_dir else None
     return game_state_from_save(save, localisation)
@@ -95,12 +100,48 @@ def main(argv: list[str] | None = None) -> int:
     snapshot.add_argument("--json", action="store_true", help="print JSON instead of text")
     snapshot.add_argument("--all", action="store_true", help="include all empires in output")
 
-    mcp = subparsers.add_parser("mcp", help="run the read-only MCP server over stdio")
+    mcp = subparsers.add_parser("mcp", help="run the MCP server over stdio (read-only by default)")
     mcp.add_argument("--save", type=Path, default=None, help="path to a .sav")
     mcp.add_argument("--game-dir", type=Path, default=None, help="Stellaris installation directory")
-    mcp.add_argument("--language", default="english", help="localisation language")
+    mcp.add_argument("--language", default="simp_chinese", help="localisation language")
+    mcp.add_argument(
+        "--control",
+        action="store_true",
+        help="enable guarded control tools via NativeMacBridge and EconomyAndTradeGuard",
+    )
+    mcp.add_argument(
+        "--no-fog",
+        action="store_true",
+        help="disable Fog-of-War anti-cheat masking",
+    )
+
+    ui = subparsers.add_parser("ui", help="launch the interactive local Web Console")
+    ui.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    ui.add_argument("--port", type=int, default=8765, help="port (default 8765)")
+    ui.add_argument("--save", type=Path, default=None, help="path to a .sav")
+    ui.add_argument("--socket", type=Path, default=None, help="Unix socket for injected dylib")
+    ui.add_argument("--language", default="simp_chinese", help="localisation language")
+    ui.add_argument("--open", action="store_true", help="open browser automatically")
+    ui.add_argument("--no-fog", action="store_true", help="disable Fog-of-War anti-cheat masking")
+
+    subparsers.add_parser("build-bridge", help="dump macOS arm64 SDK and build libstellaris_bridge.dylib")
+    subparsers.add_parser("build-app", help="build the native Stellaris Council.app desktop bundle")
+
+    open_launcher = subparsers.add_parser(
+        "open-launcher",
+        help="open the official Paradox Launcher with injected bridge via --pdxlGameDir",
+    )
+    open_launcher.add_argument("--with-mt", action="store_true", help="chain TrueMultiThreadingStellaris if installed")
+    open_launcher.add_argument("--no-mt", action="store_true", help="do not chain TrueMultiThreadingStellaris")
+    open_launcher.add_argument("--dry-run", action="store_true", help="prepare profile and print command without launching")
+
+    launch = subparsers.add_parser("launch-game", help="launch Stellaris on macOS with injected bridge")
+    launch.add_argument("--with-mt", action="store_true", help="chain TrueMultiThreadingStellaris if installed")
+    launch.add_argument("--no-mt", action="store_true", help="do not chain TrueMultiThreadingStellaris")
+    launch.add_argument("--dry-run", action="store_true", help="print launch command without starting the game")
 
     args = parser.parse_args(argv)
+    repo_root = Path(__file__).resolve().parent.parent.parent
     if args.command == "demo":
         if args.turns < 1:
             parser.error("--turns must be at least 1")
@@ -115,8 +156,61 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(probe_install())
         return 0
     if args.command == "mcp":
+        strict_fog = not bool(args.no_fog)
+        if args.control:
+            bridge = NativeMacBridge(
+                save_path=args.save,
+                game_dir=args.game_dir,
+                language=args.language,
+            )
+            strategist = EmpireStrategist(bridge=bridge)
+            store = StateStore(
+                save_path=args.save,
+                language=args.language,
+                game_dir=args.game_dir,
+                bridge=bridge,
+            )
+            return run_stdio(
+                McpServer(
+                    store,
+                    allow_control=True,
+                    strict_fog=strict_fog,
+                    strategist=strategist,
+                )
+            )
         store = StateStore(save_path=args.save, language=args.language, game_dir=args.game_dir)
-        return run_stdio(McpServer(store))
+        return run_stdio(McpServer(store, allow_control=False, strict_fog=strict_fog))
+    if args.command == "ui":
+        return run_ui(
+            host=args.host,
+            port=args.port,
+            save_path=args.save,
+            sock_path=args.socket,
+            language=args.language,
+            open_browser=args.open,
+            strict_fog=not bool(args.no_fog),
+        )
+    if args.command == "build-bridge":
+        script = repo_root / "native" / "macos_bridge" / "build_macos.sh"
+        return subprocess.call(["bash", str(script)])
+    if args.command == "build-app":
+        script = repo_root / "native" / "macos_app" / "build_app.sh"
+        return subprocess.call(["bash", str(script)])
+    if args.command == "open-launcher":
+        with_mt = True if args.with_mt else (False if args.no_mt else True)
+        result = launch_paradox_launcher(with_mt=with_mt, dry_run=bool(args.dry_run))
+        _print_json(result)
+        return 0 if result.get("ok") else 1
+    if args.command == "launch-game":
+        script = repo_root / "scripts" / "run_stellaris_bridge_macos.command"
+        cmd = ["bash", str(script)]
+        if args.with_mt:
+            cmd.append("--with-mt")
+        if args.no_mt:
+            cmd.append("--no-mt")
+        if args.dry_run:
+            cmd.append("--dry-run")
+        return subprocess.call(cmd)
     if args.command in ("probe-save", "snapshot"):
         save_path = args.save
         if save_path is None:

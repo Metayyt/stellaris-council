@@ -20,3 +20,10 @@ dist/
 *.sav
 *.log
 game_data/
+
+# Built native artifacts & runtime launcher profile
+native/macos_bridge/build/
+Stellaris Council.app/
+runtime/
+*.dylib
+*.sock

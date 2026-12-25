@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Stellaris Council — 帝国议会与 Paradox 启动台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="astrolabe-mark" aria-hidden="true"></div>
+      <div>
+        <div class="brand-title">Stellaris Council</div>
+        <div class="brand-sub">macOS 原生注入与战略议会台</div>
+      </div>
+    </div>
+
+    <div class="telemetry-strip">
+      <span id="bridgeBadge" class="badge badge-warn">检测进程中…</span>
+      <span id="fogBadge" class="badge badge-fog">战争迷雾防作弊</span>
+      <span id="dateBadge" class="badge badge-neutral">日期 --</span>
+      <label class="empire-picker">
+        <span>目标</span>
+        <select id="targetEmpire"></select>
+      </label>
+    </div>
+
+    <div class="top-actions">
+      <button id="btnOpenLauncher" class="btn btn-primary">打开 Paradox 启动器</button>
+      <div class="clock-group">
+        <button id="btnPause" class="btn btn-sm">暂停</button>
+        <button id="btnResume" class="btn btn-sm">继续</button>
+        <select id="speedSelect" class="btn btn-sm" title="游戏速度">
+          <option value="0">1x</option>
+          <option value="1">2x</option>
+          <option value="2" selected>3x</option>
+          <option value="3">4x</option>
+          <option value="4">5x</option>
+        </select>
+      </div>
+      <button id="btnSync" class="btn btn-sm">同步快照</button>
+      <button id="btnMcpModal" class="btn btn-sm">MCP 接入</button>
+      <button id="btnLlmSettings" class="btn btn-sm">LLM 设置</button>
+    </div>
+  </header>
+
+  <div id="processBanner" class="process-banner hidden"></div>
+
+  <main class="workspace">
+    <section class="center-pane">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="launcher">启动器与进程诊断</button>
+        <button class="tab" data-tab="map">已知星图</button>
+        <button class="tab" data-tab="economy">经济与贸易防断</button>
+        <button class="tab" data-tab="governance">政策・法令・科技・星球</button>
+        <button class="tab" data-tab="events">线索与百科推演</button>
+        <button class="tab" data-tab="ai">已建交帝国情报</button>
+      </nav>
+
+      <!-- Launcher & Live Process Diagnostics Tab -->
+      <div id="tab-launcher" class="tab-panel active">
+        <div class="launcher-hero">
+          <div>
+            <h2>Paradox 启动器控制端</h2>
+            <p class="muted">
+              通过官方 Paradox 启动器的 <code>--pdxlGameDir</code> 参数挂载独立配置目录：完整保留你的 Mod、播放集、DLC 与 Paradox 账号，点击「开始/继续游戏」时自动注入 <code>libstellaris_bridge.dylib</code> 与多线程插件，不改动游戏本体。
+            </p>
+            <div class="hero-buttons">
+              <button id="btnHeroOpenLauncher" class="btn btn-primary">打开 Paradox 启动器（自动挂载注入）</button>
+              <button id="btnRefreshProcess" class="btn">刷新进程诊断</button>
+              <button id="btnHeroMcp" class="btn">查看 MCP 接入配置</button>
+            </div>
+          </div>
+          <div id="heroStatusCard" class="hero-status"></div>
+        </div>
+
+        <div class="card-row">
+          <div class="card">
+            <h3>当前诊断结论</h3>
+            <p id="procDiagnosis" class="diagnosis-text">正在检测本机进程…</p>
+            <p id="procRecommend" class="muted"></p>
+          </div>
+          <div class="card">
+            <h3>上次存档信息</h3>
+            <div id="continueGameInfo" class="muted">读取中…</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>运行中的 Stellaris / 启动器进程</h3>
+          <table class="data-table" id="procTable">
+            <thead>
+              <tr><th>PID</th><th>类型</th><th>时长</th><th>内存</th><th>注入桥</th><th>多线程插件</th><th>异常参数</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Galaxy Map Tab (Prussian Astronomical Indigo Canvas ONLY) -->
+      <div id="tab-map" class="tab-panel tab-map">
+        <div class="map-toolbar">
+          <span id="mapSummary">加载星图中…</span>
+          <div class="map-legend">
+            <span class="dot dot-player"></span> 本国
+            <span class="dot dot-ai"></span> 已建交帝国
+            <span class="dot dot-fringe"></span> 未探索边缘
+            <span class="dot dot-choke"></span> 已知咽喉
+            <span class="dot dot-neutral"></span> 已探索无主
+          </div>
+          <button id="btnResetMap" class="btn btn-xs">重置视角</button>
+        </div>
+        <div class="map-wrap">
+          <canvas id="galaxyCanvas"></canvas>
+          <aside id="systemInspector" class="inspector hidden">
+            <div class="inspector-head">
+              <h3 id="sysName">星系</h3>
+              <button id="btnCloseInspector" class="btn btn-xs">关闭</button>
+            </div>
+            <div id="sysBody"></div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- Economy & Trade Guard Tab -->
+      <div id="tab-economy" class="tab-panel">
+        <div class="panel-stack">
+          <div class="card">
+            <h3>月度贸易协定防断护栏</h3>
+            <p class="muted">群星按月结算库存。护栏会追踪本月尚未刷新的消耗，拦截可能令活跃贸易协定断约的操作。</p>
+            <div id="tradeAlerts"></div>
+            <table class="data-table" id="tradeDealsTable">
+              <thead><tr><th>ID</th><th>对方帝国</th><th>我方月支出</th><th>我方月收入</th><th>签订日期</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <h3>资源库存与安全可支配额度</h3>
+            <table class="data-table" id="resourceSafetyTable">
+              <thead><tr><th>资源</th><th>库存</th><th>本月已耗</th><th>月净值</th><th>贸易承诺</th><th>安全底线</th><th>可安全花费</th><th>状态</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Governance Tab -->
+      <div id="tab-governance" class="tab-panel">
+        <div class="sub-section">
+          <h3>殖民地与确定性总督</h3>
+          <div id="planetsGrid" class="cards-grid"></div>
+        </div>
+        <div class="sub-section">
+          <h3>备选科技</h3>
+          <div id="techGrid" class="tech-columns"></div>
+        </div>
+        <div class="sub-section">
+          <h3>法令 (Edicts)</h3>
+          <div id="edictsGrid" class="edicts-grid"></div>
+        </div>
+        <div class="sub-section">
+          <h3>政策 (Policies)</h3>
+          <div id="policiesGrid" class="policies-grid"></div>
+        </div>
+      </div>
+
+      <!-- Events & Wiki Tab -->
+      <div id="tab-events" class="tab-panel">
+        <div class="card">
+          <h3>事件脚本与在线 Stellaris Wiki 查证</h3>
+          <p class="muted">隐藏的未来引擎定时事件已被屏蔽，只显示你实际可见的线索与可查询的百科机制。</p>
+          <div class="search-row">
+            <select id="kbKind">
+              <option value="event">本地事件脚本 (ID)</option>
+              <option value="wiki">在线 Stellaris Wiki</option>
+              <option value="local">本地政策/法令/科技</option>
+            </select>
+            <input id="kbQuery" placeholder="例如 leviathans.310 或 Rubricator 或 L-Cluster" />
+            <button id="btnKbSearch" class="btn btn-primary">查询</button>
+            <button id="btnAskAiEvent" class="btn">让议会评估选择</button>
+          </div>
+          <div id="kbResult" class="kb-result">输入事件 ID 或关键词查询游戏脚本与 Wiki 攻略。</div>
+        </div>
+        <div class="card">
+          <h3>可见线索 (POI)</h3>
+          <div id="activeEventsList"></div>
+        </div>
+      </div>
+
+      <!-- AI Empires Tab -->
+      <div id="tab-ai" class="tab-panel">
+        <div class="card">
+          <h3>已建交电脑帝国情报</h3>
+          <p class="muted">未建交帝国已完全隐藏；已建交帝国按真实情报等级（intel）展示相对实力与政体信息，低于 90 不泄露精确数值。</p>
+          <table class="data-table" id="aiTable">
+            <thead>
+              <tr><th>ID</th><th>帝国名称</th><th>情报</th><th>行为倾向</th><th>军力</th><th>经济</th><th>科技</th><th>边界跳数</th><th>威胁</th><th>操作</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <aside class="right-pane">
+      <div class="doctrine-box">
+        <div class="row-between">
+          <h3>执政方针</h3>
+          <select id="executionMode">
+            <option value="advise">仅建议（手动确认）</option>
+            <option value="semi_auto">半自动护栏（推荐）</option>
+            <option value="full_auto">全自动托管（过护栏）</option>
+          </select>
+        </div>
+        <textarea id="doctrineText" rows="3" placeholder="告诉 LLM 你的执政方针、外交风格与胜利路线…"></textarea>
+        <button id="btnSaveDoctrine" class="btn btn-sm btn-primary" style="width:100%;">保存执政方针</button>
+      </div>
+
+      <div class="pending-box" id="pendingBox">
+        <div class="row-between">
+          <h4>待确认操作</h4>
+          <span id="pendingCount" class="badge badge-warn">0</span>
+        </div>
+        <div id="pendingList"></div>
+      </div>
+
+      <div class="chat-box">
+        <div class="chat-messages" id="chatMessages"></div>
+        <div class="quick-chips">
+          <button class="chip" data-q="基于当前已知星图与已建交帝国分析局势与咽喉">已知局势</button>
+          <button class="chip" data-q="检查资源库存与贸易协定安全，给出不弄断贸易协定的建议">贸易防断</button>
+          <button class="chip" data-q="按我的执政方针规划当前殖民地分工与下一步科技">内政规划</button>
+        </div>
+        <div class="chat-input-row">
+          <textarea id="chatInput" rows="2" placeholder="向帝国战略议会下达指令，或询问局势…"></textarea>
+          <button id="btnSendChat" class="btn btn-primary">发送</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- MCP Modal -->
+  <div id="mcpModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <h3>MCP 外部 Agent 接入配置</h3>
+      <p class="muted">可直连 Cursor、Codex、Gemini CLI、Windsurf 或任意支持 MCP 的智能体。默认启用战争迷雾防作弊掩码与贸易防断护栏。</p>
+      <div class="modal-label">实时 HTTP MCP 端点（本应用打开期间可用）</div>
+      <pre id="mcpHttpUrl" class="code-box"></pre>
+      <div class="modal-label">stdio 配置（推荐，支持完整读写操控）</div>
+      <pre id="mcpStdioConfig" class="code-box"></pre>
+      <div class="modal-actions">
+        <button id="btnCopyMcp" class="btn">复制 stdio 配置</button>
+        <button id="btnCloseMcp" class="btn btn-primary">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LLM Settings Modal -->
+  <div id="llmModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>LLM 接口设置</h3>
+      <p class="muted">支持 OpenAI 兼容接口（DeepSeek / OpenAI / Qwen / OpenRouter / 本地 Ollama）与 Google Gemini。</p>
+      <label>Provider
+        <select id="llmProvider">
+          <option value="openai_compatible">OpenAI 兼容（DeepSeek / OpenAI / Qwen / OpenRouter / Ollama）</option>
+          <option value="gemini">Google Gemini REST</option>
+        </select>
+      </label>
+      <label>Base URL <input id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" /></label>
+      <label>Model <input id="llmModel" placeholder="deepseek-chat" /></label>
+      <label>API Key（留空保持不变；本地 Ollama 无需填写）<input id="llmApiKey" type="password" placeholder="sk-..." /></label>
+      <div class="modal-actions">
+        <button id="btnCloseLlm" class="btn">取消</button>
+        <button id="btnSaveLlm" class="btn btn-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
