@@ -49,6 +49,10 @@
     userWantsVoiceRecording: false,
     webRec: null,
     voiceInputs: {},
+    chatStreaming: false,
+    chatAbortController: null,
+    chatAutoScroll: true,
+    chatUserTurnCount: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1722,38 +1726,698 @@
     $("kbResult").textContent = JSON.stringify(res, null, 2);
   }
 
-  function appendMsg(role, text, traces) {
-    const box = $("chatMessages");
-    const div = document.createElement("div");
-    div.className = `msg ${role === "user" ? "msg-user" : "msg-ai"}`;
-    div.textContent = text;
-    if (traces?.length) {
-      const tr = document.createElement("div");
-      tr.className = "tool-trace";
-      tr.textContent = traces.map(trc => `${trc.tool} (${trc.summary})`).join(" → ");
-      div.appendChild(tr);
+  function renderMdSafe(text, isStreaming) {
+    if (window.scRenderMarkdown) {
+      return window.scRenderMarkdown(text, {
+        isStreaming: Boolean(isStreaming),
+        copyLabel: t("copy_code", "Copy"),
+      });
     }
-    box.appendChild(div);
-    box.scrollTop = box.scrollHeight;
+    return `<p>${escapeHtml(text).replaceAll("\n", "<br />")}</p>`;
   }
 
-  async function sendChat(customText, scope) {
-    const text = (customText ?? $("chatInput").value).trim();
-    if (!text) return;
-    if (!customText) $("chatInput").value = "";
-    appendMsg("user", text);
-    const res = await apiPost("/api/chat", {
-      message: text,
-      target_empire_id: state.targetEmpireId,
-      ui_context: currentUiContext(scope),
-    });
-    appendMsg("ai", res.reply || res.error || "(empty)", res.tool_traces);
-    if ($("compactLastReply")) {
-      $("compactLastReply").textContent = res.reply || res.error || "";
-      $("compactLastReply").classList.remove("hidden");
+  function renderThinkingSafe(text) {
+    if (window.scRenderThinkingText) return window.scRenderThinkingText(text);
+    return `<p>${escapeHtml(text).replaceAll("\n", "<br />")}</p>`;
+  }
+
+  async function copyTextWithFeedback(text, btn, defaultLabel) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      if (btn) {
+        btn.classList.add("ok");
+        btn.textContent = `✓ ${t("copied_ok", "Copied")}`;
+        setTimeout(() => {
+          btn.classList.remove("ok");
+          btn.textContent = defaultLabel;
+        }, 1400);
+      }
+    } catch {}
+  }
+
+  function updateScrollBottomBtn() {
+    const box = $("chatMessages");
+    const btn = $("btnChatScrollBottom");
+    if (!box || !btn) return;
+    const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
+    state.chatAutoScroll = dist <= 48;
+    btn.classList.toggle("hidden", state.chatAutoScroll || box.scrollHeight <= box.clientHeight + 40);
+  }
+
+  function scrollChatIfPinned(force) {
+    const box = $("chatMessages");
+    if (!box) return;
+    if (force || state.chatAutoScroll) {
+      box.scrollTop = box.scrollHeight;
+      state.chatAutoScroll = true;
+      $("btnChatScrollBottom")?.classList.add("hidden");
     }
-    renderPending(res.pending_actions || []);
-    loadEvolveProposals();
+  }
+
+  function setChatStreamingUI(streaming) {
+    state.chatStreaming = Boolean(streaming);
+    const btn = $("btnSendChat");
+    if (!btn) return;
+    if (streaming) {
+      btn.classList.add("btn-stop");
+      btn.classList.remove("btn-primary");
+      btn.textContent = `■ ${t("stop_generating", "Stop")}`;
+    } else {
+      btn.classList.remove("btn-stop");
+      btn.classList.add("btn-primary");
+      btn.textContent = t("send", "Send");
+    }
+  }
+
+  function stopChatStream() {
+    if (state.chatAbortController) {
+      try { state.chatAbortController.abort(); } catch {}
+    }
+  }
+
+  function buildThinkingDrawer(initialState) {
+    const block = document.createElement("div");
+    block.className = "thinking-block";
+    block.dataset.state = initialState || "done";
+
+    const header = document.createElement("button");
+    header.type = "button";
+    header.className = "thinking-header";
+    header.setAttribute("aria-expanded", "false");
+    header.innerHTML =
+      `<span class="think-spinner" aria-hidden="true"></span>` +
+      `<span class="think-state-icon" aria-hidden="true">✓</span>` +
+      `<span class="think-title"></span>` +
+      `<span class="think-caret" aria-hidden="true">▸</span>`;
+
+    const snippet = document.createElement("div");
+    snippet.className = "think-live-snippet";
+
+    const body = document.createElement("div");
+    body.className = "thinking-body";
+
+    const metaPill = document.createElement("div");
+    metaPill.className = "thinking-meta-pill hidden";
+
+    const textEl = document.createElement("div");
+    textEl.className = "thinking-text";
+
+    const toolsEl = document.createElement("div");
+    toolsEl.className = "thinking-tools";
+
+    body.appendChild(metaPill);
+    body.appendChild(textEl);
+    body.appendChild(toolsEl);
+
+    block.appendChild(header);
+    block.appendChild(snippet);
+    block.appendChild(body);
+
+    header.onclick = () => {
+      const open = block.classList.toggle("open");
+      header.setAttribute("aria-expanded", open ? "true" : "false");
+      block.dataset.userToggled = "1";
+    };
+
+    return {
+      block,
+      header,
+      titleEl: header.querySelector(".think-title"),
+      iconEl: header.querySelector(".think-state-icon"),
+      snippetEl: snippet,
+      metaPillEl: metaPill,
+      textEl,
+      toolsEl,
+    };
+  }
+
+  function createToolStepEl(ev) {
+    const el = document.createElement("div");
+    el.className = "tool-step running";
+    el.dataset.callId = ev.call_id || "";
+    const argsStr = (() => {
+      try { return JSON.stringify(ev.args || {}, null, 2); } catch { return "{}"; }
+    })();
+    el.innerHTML =
+      `<div class="tool-step-head">` +
+      `<span class="tool-step-spinner" aria-hidden="true"></span>` +
+      `<span class="tool-step-name">${escapeHtml(ev.tool || "tool")}</span>` +
+      `<span class="tool-step-summary">${escapeHtml(t("thinking_tool_running", "Calling"))}…</span>` +
+      `<span class="tool-step-ms"></span>` +
+      `</div>` +
+      `<details class="tool-step-detail"><summary>args / result</summary><pre class="tool-step-args">${escapeHtml(argsStr)}</pre><pre class="tool-step-res hidden"></pre></details>`;
+    return el;
+  }
+
+  function finalizeToolStepEl(el, ev) {
+    if (!el) return;
+    const isCb = Boolean(ev.circuit_breaker);
+    el.classList.remove("running");
+    el.classList.add(isCb ? "cb" : "done");
+    const spin = el.querySelector(".tool-step-spinner");
+    if (spin) {
+      const ic = document.createElement("span");
+      ic.className = "tool-step-icon";
+      ic.textContent = isCb ? "⊘" : "✓";
+      spin.replaceWith(ic);
+    }
+    const sumEl = el.querySelector(".tool-step-summary");
+    if (sumEl) sumEl.textContent = ev.summary || "";
+    const msEl = el.querySelector(".tool-step-ms");
+    if (msEl && ev.duration_ms !== undefined) msEl.textContent = `${ev.duration_ms}ms`;
+    const resPre = el.querySelector(".tool-step-res");
+    if (resPre && ev.result_preview) {
+      resPre.textContent = ev.result_preview;
+      resPre.classList.remove("hidden");
+    }
+  }
+
+  function startInlineEditUserTurn(wrap, turnIdx, currentText) {
+    if (state.chatStreaming) return;
+    const bubble = wrap.querySelector(".msg-user");
+    const acts = wrap.querySelector(".msg-user-actions");
+    if (!bubble) return;
+    bubble.classList.add("hidden");
+    if (acts) acts.classList.add("hidden");
+
+    const editor = document.createElement("div");
+    editor.className = "msg-user-edit-box";
+    const ta = document.createElement("textarea");
+    ta.value = currentText;
+    const row = document.createElement("div");
+    row.className = "msg-user-edit-actions";
+    const btnCancel = document.createElement("button");
+    btnCancel.type = "button";
+    btnCancel.className = "btn btn-xs";
+    btnCancel.textContent = t("cancel", "Cancel");
+    const btnSave = document.createElement("button");
+    btnSave.type = "button";
+    btnSave.className = "btn btn-xs btn-primary";
+    btnSave.textContent = t("save_and_resend", "Save & Send");
+    row.appendChild(btnCancel);
+    row.appendChild(btnSave);
+    editor.appendChild(ta);
+    editor.appendChild(row);
+    wrap.appendChild(editor);
+    ta.focus();
+
+    const closeEditor = () => {
+      editor.remove();
+      bubble.classList.remove("hidden");
+      if (acts) acts.classList.remove("hidden");
+    };
+    btnCancel.onclick = closeEditor;
+    btnSave.onclick = () => {
+      const nextText = ta.value.trim();
+      if (!nextText) return;
+      closeEditor();
+      sendChat(nextText, null, { truncateToUserTurn: turnIdx });
+    };
+    ta.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeEditor(); }
+      else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); btnSave.click(); }
+    };
+  }
+
+  function appendUserBubble(text, userTurnIndex) {
+    const box = $("chatMessages");
+    const wrap = document.createElement("div");
+    wrap.className = "msg-user-wrap";
+    if (userTurnIndex !== undefined && userTurnIndex !== null) {
+      wrap.dataset.userTurn = String(userTurnIndex);
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = "msg msg-user";
+    bubble.textContent = text;
+
+    const actions = document.createElement("div");
+    actions.className = "msg-user-actions";
+
+    const btnCopy = document.createElement("button");
+    btnCopy.type = "button";
+    btnCopy.className = "msg-act-btn";
+    btnCopy.textContent = t("copy_markdown", "Copy");
+    btnCopy.onclick = () => copyTextWithFeedback(text, btnCopy, t("copy_markdown", "Copy"));
+    actions.appendChild(btnCopy);
+
+    if (userTurnIndex !== undefined && userTurnIndex !== null) {
+      const btnEdit = document.createElement("button");
+      btnEdit.type = "button";
+      btnEdit.className = "msg-act-btn";
+      btnEdit.textContent = t("edit_prompt", "Edit");
+      btnEdit.onclick = () => startInlineEditUserTurn(wrap, userTurnIndex, text);
+      actions.appendChild(btnEdit);
+    }
+
+    wrap.appendChild(bubble);
+    wrap.appendChild(actions);
+    box.appendChild(wrap);
+    scrollChatIfPinned(true);
+    return wrap;
+  }
+
+  function appendMsg(role, text, traces, opts) {
+    const box = $("chatMessages");
+    if (!box) return null;
+    if (role === "user") {
+      return appendUserBubble(text, opts?.userTurnIndex);
+    }
+    if (role === "system" || opts?.system) {
+      const div = document.createElement("div");
+      div.className = "msg msg-system";
+      div.textContent = text;
+      box.appendChild(div);
+      scrollChatIfPinned(false);
+      return div;
+    }
+
+    const div = document.createElement("div");
+    div.className = "msg msg-ai";
+
+    if ((traces && traces.length) || opts?.thinking) {
+      const dr = buildThinkingDrawer("done");
+      const nTools = traces ? traces.length : 0;
+      const parts = [t("thinking_done", "Thought")];
+      if (nTools > 0) parts.push(`${nTools} ${t("thinking_tools_count", "tool calls")}`);
+      dr.titleEl.textContent = parts.join(" · ");
+      dr.iconEl.textContent = "✓";
+      if (opts?.thinking) {
+        dr.textEl.innerHTML = renderThinkingSafe(opts.thinking);
+      } else {
+        dr.textEl.classList.add("muted");
+        dr.textEl.textContent = t("thinking_no_detail", "No internal reasoning text emitted.");
+      }
+      if (traces?.length) {
+        traces.forEach((trc) => {
+          const st = createToolStepEl({ call_id: "", tool: trc.tool, args: trc.args || {} });
+          finalizeToolStepEl(st, { summary: trc.summary || "", circuit_breaker: false });
+          dr.toolsEl.appendChild(st);
+        });
+        const legacy = document.createElement("div");
+        legacy.className = "tool-trace hidden";
+        legacy.textContent = traces.map((trc) => `${trc.tool} (${trc.summary})`).join(" → ");
+        dr.toolsEl.appendChild(legacy);
+      }
+      div.appendChild(dr.block);
+    }
+
+    const mdEl = document.createElement("div");
+    mdEl.className = "md-body";
+    mdEl.innerHTML = renderMdSafe(text, false);
+    div.appendChild(mdEl);
+
+    if (String(text || "").length >= 24 && !opts?.noFooter) {
+      const footer = document.createElement("div");
+      footer.className = "msg-ai-footer";
+      const fa = document.createElement("div");
+      fa.className = "msg-ai-footer-actions";
+      const btnCopy = document.createElement("button");
+      btnCopy.type = "button";
+      btnCopy.className = "msg-act-btn";
+      btnCopy.textContent = t("copy_markdown", "Copy");
+      btnCopy.onclick = () => copyTextWithFeedback(text, btnCopy, t("copy_markdown", "Copy"));
+      fa.appendChild(btnCopy);
+      footer.appendChild(fa);
+      div.appendChild(footer);
+    }
+
+    box.appendChild(div);
+    scrollChatIfPinned(false);
+    return div;
+  }
+
+  function createStreamingAiTurn(userWrapRef) {
+    const box = $("chatMessages");
+    const div = document.createElement("div");
+    div.className = "msg msg-ai streaming";
+
+    const dr = buildThinkingDrawer("thinking");
+    const mdEl = document.createElement("div");
+    mdEl.className = "md-body";
+    const actsStrip = document.createElement("div");
+    actsStrip.className = "msg-actions-strip hidden";
+    const errSlot = document.createElement("div");
+    errSlot.className = "hidden";
+    const footer = document.createElement("div");
+    footer.className = "msg-ai-footer hidden";
+
+    div.appendChild(dr.block);
+    div.appendChild(mdEl);
+    div.appendChild(actsStrip);
+    div.appendChild(errSlot);
+    div.appendChild(footer);
+    box.appendChild(div);
+
+    const startTime = performance.now();
+    let thinkingText = "";
+    let answerText = "";
+    let toolCount = 0;
+    let activeToolName = "";
+    let rafId = null;
+    let finished = false;
+    let metaInfo = {};
+    const toolEls = new Map();
+
+    const formatElapsed = (ms) => `${Math.max(0.1, ms / 1000).toFixed(1)}s`;
+    const updateLiveHeader = () => {
+      const sec = formatElapsed(performance.now() - startTime);
+      let label = `${t("thinking_in_progress", "Deep thinking")} · ${sec}`;
+      if (toolCount > 0) label += ` · ${toolCount} ${t("thinking_tools_count", "tool calls")}`;
+      dr.titleEl.textContent = label;
+      if (activeToolName) {
+        dr.snippetEl.textContent = `${t("thinking_tool_running", "Calling")} ${activeToolName}…`;
+      } else if (thinkingText) {
+        const lastLine = thinkingText.trim().split("\n").filter(Boolean).pop() || "";
+        dr.snippetEl.textContent = lastLine.slice(-90);
+      } else {
+        dr.snippetEl.textContent = "";
+      }
+    };
+    updateLiveHeader();
+    const timer = setInterval(() => {
+      if (!finished) updateLiveHeader();
+    }, 100);
+
+    const scheduleMdRender = (isStreaming) => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        mdEl.innerHTML = renderMdSafe(answerText, isStreaming);
+        scrollChatIfPinned(false);
+      });
+    };
+
+    const flushMdRender = (isStreaming) => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      mdEl.innerHTML = renderMdSafe(answerText, isStreaming);
+    };
+
+    const finalizeThinkingHeader = (stateName, elapsedMs, finalToolCount) => {
+      finished = true;
+      clearInterval(timer);
+      dr.block.dataset.state = stateName;
+      const prefixMap = {
+        done: t("thinking_done", "Thought"),
+        stopped: t("thinking_stopped", "Thinking stopped"),
+        error: t("thinking_error", "Thinking interrupted"),
+      };
+      dr.iconEl.textContent = stateName === "done" ? "✓" : (stateName === "stopped" ? "■" : "!");
+      const segs = [
+        prefixMap[stateName] || prefixMap.done,
+        `${t("thinking_elapsed_prefix", "took")} ${formatElapsed(elapsedMs)}`,
+      ];
+      if (finalToolCount > 0) segs.push(`${finalToolCount} ${t("thinking_tools_count", "tool calls")}`);
+      dr.titleEl.textContent = segs.join(" · ");
+      if (!thinkingText.trim()) {
+        dr.textEl.classList.add("muted");
+        dr.textEl.textContent = t("thinking_no_detail", "No internal reasoning text emitted.");
+      }
+      if (!dr.block.dataset.userToggled) {
+        dr.block.classList.remove("open");
+        dr.header.setAttribute("aria-expanded", "false");
+      }
+    };
+
+    const renderFooter = (stoppedNote) => {
+      footer.innerHTML = "";
+      const fa = document.createElement("div");
+      fa.className = "msg-ai-footer-actions";
+
+      if (answerText) {
+        const btnCopy = document.createElement("button");
+        btnCopy.type = "button";
+        btnCopy.className = "msg-act-btn";
+        btnCopy.textContent = t("copy_markdown", "Copy");
+        btnCopy.onclick = () => copyTextWithFeedback(answerText, btnCopy, t("copy_markdown", "Copy"));
+        fa.appendChild(btnCopy);
+      }
+
+      const btnRegen = document.createElement("button");
+      btnRegen.type = "button";
+      btnRegen.className = "msg-act-btn";
+      btnRegen.textContent = `↻ ${t("regenerate_reply", "Regenerate")}`;
+      btnRegen.onclick = () => sendChat("", null, { regenerate: true });
+      fa.appendChild(btnRegen);
+
+      const meta = document.createElement("span");
+      meta.className = stoppedNote ? "msg-stopped-note" : "msg-meta-note";
+      if (stoppedNote) {
+        meta.textContent = stoppedNote;
+      } else {
+        const bits = [];
+        if (metaInfo.session_mode) {
+          bits.push(metaInfo.session_mode === "live_command" ? t("session_live", "Live") : t("session_review", "Review"));
+        }
+        if (metaInfo.model) bits.push(metaInfo.model);
+        meta.textContent = bits.join(" · ");
+      }
+      footer.appendChild(fa);
+      footer.appendChild(meta);
+      footer.classList.remove("hidden");
+    };
+
+    scrollChatIfPinned(true);
+
+    return {
+      el: div,
+      onMeta(ev) {
+        metaInfo = ev || {};
+        if (ev.session_mode) renderSessionMode(ev.session_mode);
+        if (userWrapRef && ev.user_turn_index !== undefined && !userWrapRef.dataset.userTurn) {
+          userWrapRef.dataset.userTurn = String(ev.user_turn_index);
+        }
+        const mBits = [];
+        if (ev.session_mode) mBits.push(ev.session_mode === "live_command" ? t("session_live", "Live") : t("session_review", "Review"));
+        if (ev.briefing_tokens) mBits.push(`~${ev.briefing_tokens} tok briefing`);
+        if (ev.model) mBits.push(ev.model);
+        if (mBits.length) {
+          dr.metaPillEl.textContent = mBits.join(" · ");
+          dr.metaPillEl.classList.remove("hidden");
+        }
+      },
+      onThinkingDelta(chunk) {
+        thinkingText += chunk || "";
+        dr.textEl.classList.remove("muted");
+        dr.textEl.innerHTML = renderThinkingSafe(thinkingText);
+        updateLiveHeader();
+        scrollChatIfPinned(false);
+      },
+      onStepCommentaryReset(commentary) {
+        // Move interim pre-tool chatter into the thinking drawer so the final Markdown stays clean.
+        if (commentary && commentary.trim()) {
+          thinkingText += (thinkingText ? "\n\n" : "") + commentary.trim();
+          dr.textEl.classList.remove("muted");
+          dr.textEl.innerHTML = renderThinkingSafe(thinkingText);
+        }
+        answerText = "";
+        flushMdRender(true);
+      },
+      onToolStart(ev) {
+        toolCount += 1;
+        activeToolName = ev.tool || "tool";
+        const el = createToolStepEl(ev);
+        toolEls.set(ev.call_id || `idx_${toolCount}`, el);
+        dr.toolsEl.appendChild(el);
+        updateLiveHeader();
+        scrollChatIfPinned(false);
+      },
+      onToolEnd(ev) {
+        activeToolName = "";
+        const key = ev.call_id || `idx_${toolCount}`;
+        const el = toolEls.get(key) || dr.toolsEl.lastElementChild;
+        finalizeToolStepEl(el, ev);
+        updateLiveHeader();
+        scrollChatIfPinned(false);
+      },
+      onAction(ev) {
+        const a = ev.action || {};
+        const pill = document.createElement("span");
+        pill.className = "msg-action-pill" + (a.status === "pending_approval" ? " pending" : "");
+        pill.textContent = `${a.status || "ok"}: ${a.summary || a.detail || a.kind || ""}`;
+        actsStrip.appendChild(pill);
+        actsStrip.classList.remove("hidden");
+        if (ev.pending_actions) renderPending(ev.pending_actions);
+        scrollChatIfPinned(false);
+      },
+      onAnswerDelta(chunk) {
+        answerText += chunk || "";
+        scheduleMdRender(true);
+      },
+      onDone(ev) {
+        div.classList.remove("streaming");
+        if (ev.reply !== undefined && (!answerText || answerText.trim() !== String(ev.reply).trim())) {
+          answerText = String(ev.reply || "");
+        }
+        if (ev.thinking && !thinkingText.trim()) {
+          thinkingText = String(ev.thinking);
+          dr.textEl.classList.remove("muted");
+          dr.textEl.innerHTML = renderThinkingSafe(thinkingText);
+        }
+        metaInfo = { ...metaInfo, ...ev };
+        const finalTools = Array.isArray(ev.tool_traces) ? Math.max(toolCount, ev.tool_traces.length) : toolCount;
+        finalizeThinkingHeader("done", ev.thinking_ms ?? (performance.now() - startTime), finalTools);
+        flushMdRender(false);
+        renderFooter("");
+        if ($("compactLastReply")) {
+          $("compactLastReply").textContent = answerText;
+          $("compactLastReply").classList.remove("hidden");
+        }
+        if (ev.pending_actions) renderPending(ev.pending_actions);
+        scrollChatIfPinned(false);
+      },
+      onStopped() {
+        div.classList.remove("streaming");
+        finalizeThinkingHeader("stopped", performance.now() - startTime, toolCount);
+        flushMdRender(false);
+        renderFooter(t("generation_stopped", "Generation stopped"));
+        scrollChatIfPinned(false);
+      },
+      onError(ev) {
+        div.classList.remove("streaming");
+        finalizeThinkingHeader("error", performance.now() - startTime, toolCount);
+        flushMdRender(false);
+        errSlot.innerHTML =
+          `<div class="msg-error-card">${escapeHtml(ev.error || "Unknown error")}` +
+          (ev.hint ? `<div class="msg-error-hint">${escapeHtml(ev.hint)}</div>` : "") +
+          `</div>`;
+        errSlot.classList.remove("hidden");
+        renderFooter("");
+        scrollChatIfPinned(false);
+      },
+    };
+  }
+
+  async function sendChat(customText, scope, opts) {
+    const options = opts || {};
+    const regenerate = Boolean(options.regenerate);
+    const truncateIdx = (options.truncateToUserTurn !== undefined && options.truncateToUserTurn !== null)
+      ? Number(options.truncateToUserTurn)
+      : null;
+
+    if (state.chatStreaming) {
+      stopChatStream();
+      return;
+    }
+
+    const text = regenerate ? "" : (customText ?? $("chatInput").value).trim();
+    if (!regenerate && !text) return;
+    if (!regenerate && !customText) $("chatInput").value = "";
+
+    const box = $("chatMessages");
+    let userWrapRef = null;
+    if (truncateIdx !== null && box) {
+      // Remove DOM nodes starting at the edited user turn
+      const targetWrap = box.querySelector(`.msg-user-wrap[data-user-turn="${truncateIdx}"]`);
+      if (targetWrap) {
+        while (targetWrap.nextSibling) targetWrap.nextSibling.remove();
+        targetWrap.remove();
+      }
+      state.chatUserTurnCount = truncateIdx;
+      userWrapRef = appendUserBubble(text, truncateIdx);
+      state.chatUserTurnCount = truncateIdx + 1;
+    } else if (regenerate && box) {
+      // Remove trailing AI turn(s) so regeneration replaces them cleanly
+      while (box.lastElementChild && box.lastElementChild.classList.contains("msg-ai")) {
+        box.lastElementChild.remove();
+      }
+    } else {
+      const idx = state.chatUserTurnCount;
+      userWrapRef = appendUserBubble(text, idx);
+      state.chatUserTurnCount += 1;
+    }
+
+    const turn = createStreamingAiTurn(userWrapRef);
+    const controller = new AbortController();
+    state.chatAbortController = controller;
+    setChatStreamingUI(true);
+
+    try {
+      const res = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: text,
+          target_empire_id: state.targetEmpireId,
+          ui_context: currentUiContext(scope),
+          regenerate,
+          truncate_to_user_turn: truncateIdx,
+        }),
+      });
+      if (!res.ok || !res.body) {
+        let errMsg = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error) errMsg = j.error;
+        } catch {}
+        turn.onError({ error: errMsg, hint: "" });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+
+      const dispatchFrame = (rawFrame) => {
+        if (!rawFrame) return;
+        let evName = "message";
+        const dataLines = [];
+        for (const line of rawFrame.split(/\r?\n/)) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+        }
+        if (!dataLines.length) return;
+        let payload = {};
+        try { payload = JSON.parse(dataLines.join("\n")); } catch { return; }
+        const kind = payload.type || evName;
+        if (kind === "meta") turn.onMeta(payload);
+        else if (kind === "thinking_delta") turn.onThinkingDelta(payload.text || "");
+        else if (kind === "step_commentary_reset") turn.onStepCommentaryReset(payload.text || "");
+        else if (kind === "tool_start") turn.onToolStart(payload);
+        else if (kind === "tool_end") turn.onToolEnd(payload);
+        else if (kind === "action") turn.onAction(payload);
+        else if (kind === "answer_delta") turn.onAnswerDelta(payload.text || "");
+        else if (kind === "done") turn.onDone(payload);
+        else if (kind === "error") turn.onError(payload);
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split(/\r?\n\r?\n/);
+        buf = parts.pop() || "";
+        for (const frame of parts) dispatchFrame(frame);
+      }
+      buf += decoder.decode();
+      if (buf.trim()) dispatchFrame(buf);
+      loadEvolveProposals();
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        turn.onStopped();
+      } else {
+        turn.onError({ error: String(err?.message || err || "Stream failed"), hint: "" });
+      }
+    } finally {
+      if (state.chatAbortController === controller) state.chatAbortController = null;
+      setChatStreamingUI(false);
+    }
   }
 
   // ---------------- Native LLM Preset Modal ----------------
@@ -2007,10 +2671,25 @@
     });
     appendMsg("ai", state.uiLang === "en-US" ? "Doctrine saved." : "执政方针已保存。");
   };
-  $("btnSendChat").onclick = () => sendChat();
-  $("chatInput").onkeydown = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
+  $("btnSendChat").onclick = () => {
+    if (state.chatStreaming) stopChatStream();
+    else sendChat();
   };
+  $("chatInput").onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (!state.chatStreaming) sendChat();
+    }
+  };
+  $("chatMessages") && $("chatMessages").addEventListener("scroll", updateScrollBottomBtn);
+  $("chatMessages") && $("chatMessages").addEventListener("click", (e) => {
+    const cpBtn = e.target.closest?.(".md-code-copy");
+    if (!cpBtn) return;
+    const codeEl = cpBtn.closest(".md-code-block")?.querySelector("pre code");
+    if (!codeEl) return;
+    copyTextWithFeedback(codeEl.textContent || "", cpBtn, t("copy_code", "Copy"));
+  });
+  $("btnChatScrollBottom") && ($("btnChatScrollBottom").onclick = () => scrollChatIfPinned(true));
   document.querySelectorAll(".chip").forEach((c) => { c.onclick = () => sendChat(c.dataset.q); });
 
   $("btnKbSearch").onclick = doKbSearch;
@@ -2808,10 +3487,12 @@
     applyLayoutPreset("standard", true);
   });
   $("btnClearChat") && ($("btnClearChat").onclick = async () => {
+    stopChatStream();
     await apiPost("/api/chat/clear", {});
+    state.chatUserTurnCount = 0;
     const box = $("chatMessages");
     if (box) box.innerHTML = "";
-    appendMsg("ai", state.uiLang === "en-US" ? "Conversation history cleared." : "已清空当前对话上下文。");
+    appendMsg("system", state.uiLang === "en-US" ? "Conversation history cleared." : "已清空当前对话上下文。");
   });
 
   // Global keyboard shortcuts (disabled while typing inside form fields)
@@ -2832,6 +3513,7 @@
       return;
     }
     if (e.key === "Escape") {
+      if (state.chatStreaming) stopChatStream();
       closeCmdPalette();
       return;
     }
@@ -2914,7 +3596,12 @@
   if (!state.compactMode && wb.preset !== "standard") {
     applyLayoutPreset(wb.preset, false);
   }
-  appendMsg("ai", "欢迎来到 Stellaris Council。你可以切换中/英文界面、使用 ⌘K 打开命令面板、切换「自由悬浮 (Orch)」工作台自由拖动模块，或在「策略技巧库」勾选流派技巧注入 AI。");
+  appendMsg(
+    "ai",
+    "欢迎来到 **Stellaris Council**。现在支持实时 **深度思考** 折叠展示、**Markdown** 排版与流式输出：\n- 按 `⌘K` 打开命令面板，或切换「自由悬浮 (Orch)」工作台自由拖动模块\n- 在「策略技巧库」勾选流派技巧，直接注入帝国战略议会\n- 游戏未启动时自动处于 **复盘讨论模式**，秒答局势分析",
+    null,
+    { noFooter: true }
+  );
   refreshAll();
   window.addEventListener("resize", () => { drawGalaxy(); if (wb.preset !== "standard") renderOrchWorkspace(); });
   state.pollTimer = setInterval(() => {

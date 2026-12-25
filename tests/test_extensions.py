@@ -1854,5 +1854,283 @@ class VoiceBriefingAndDualModeTest(unittest.TestCase):
             server.server_close()
 
 
+class StreamingChatAndMarkdownUiTest(unittest.TestCase):
+    def test_gemini_sse_streaming_thoughts_and_signature_fallback(self) -> None:
+        captured_paths: list[str] = []
+        captured_bodies: list[dict] = []
+
+        class MockGeminiStreamHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D102
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured_paths.append(self.path)
+                captured_bodies.append(payload)
+
+                # First call triggers HTTP 400 rejecting thinkingConfig -> client must retry cleanly!
+                if len(captured_bodies) == 1:
+                    err = json.dumps({"error": {"code": 400, "message": "thinkingConfig is not supported"}}).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                if len(captured_bodies) == 2:
+                    chunks = [
+                        {"candidates": [{"content": {"role": "model", "parts": [{"thought": True, "text": "Step "}]}}]},
+                        {"candidates": [{"content": {"role": "model", "parts": [{"thought": True, "text": "one."}]}}]},
+                        {
+                            "candidates": [
+                                {
+                                    "content": {
+                                        "role": "model",
+                                        "parts": [
+                                            {
+                                                "functionCall": {"id": "gc_1", "name": "get_system_detail", "args": {"system_id": "s1"}},
+                                                "thoughtSignature": "sig_stream_999",
+                                            }
+                                        ],
+                                    }
+                                }
+                            ]
+                        },
+                    ]
+                else:
+                    chunks = [
+                        {"candidates": [{"content": {"role": "model", "parts": [{"text": "Hello "}]}}]},
+                        {"candidates": [{"content": {"role": "model", "parts": [{"text": "**World**!"}]}}]},
+                    ]
+                for ch in chunks:
+                    self.wfile.write(f"data: {json.dumps(ch)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockGeminiStreamHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            gm = LLMClient(LLMConfig(preset="gemini", provider="gemini", base_url=f"http://127.0.0.1:{port}", api_key="k", model="gemini-4-hydrogen"))
+            events1 = list(gm.chat_stream([{"role": "user", "content": "Check"}]))
+            self.assertIn("streamGenerateContent?alt=sse", captured_paths[0])
+            self.assertIn("thinkingConfig", captured_bodies[0].get("generationConfig", {}))
+            self.assertNotIn("thinkingConfig", captured_bodies[1].get("generationConfig", {}))
+
+            thinks = "".join(e["text"] for e in events1 if e["type"] == "thinking_delta")
+            self.assertEqual(thinks, "Step one.")
+            r1 = events1[-1]["response"]
+            self.assertEqual(r1.content, "")
+            self.assertEqual(r1.thinking, "Step one.")
+            self.assertEqual(r1.tool_calls[0].thought_signature, "sig_stream_999")
+            # Raw thought parts merged cleanly without corrupting functionCall signature part
+            self.assertEqual(len(r1.raw_message["_gemini_parts"]), 2)
+            self.assertEqual(r1.raw_message["_gemini_parts"][1]["thoughtSignature"], "sig_stream_999")
+
+            events2 = list(gm.chat_stream([
+                {"role": "user", "content": "Check"},
+                r1.raw_message,
+                {"role": "tool", "tool_call_id": "gc_1", "gemini_call_id": "gc_1", "name": "get_system_detail", "content": "{}"},
+            ]))
+            # Token stream MUST join with "" (NOT "\n")!
+            self.assertEqual(events2[-1]["response"].content, "Hello **World**!")
+            # Verbatim thoughtSignature replayed on turn 2
+            self.assertEqual(captured_bodies[2]["contents"][1]["parts"][1]["thoughtSignature"], "sig_stream_999")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_openai_deepseek_ollama_sse_stream_reasoning_think_and_tool_calls(self) -> None:
+        class MockOAStreamHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D102
+                return
+
+            def do_POST(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                frames = [
+                    {"choices": [{"delta": {"reasoning_content": "Deep "}}]},
+                    {"choices": [{"delta": {"reasoning_content": "check. "}}]},
+                    {"choices": [{"delta": {"content": "<thi"}}]},
+                    {"choices": [{"delta": {"content": "nk>inner</th"}}]},
+                    {"choices": [{"delta": {"content": "ink>Answer!"}}]},
+                    {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "tc_1", "function": {"name": "search_known_", "arguments": '{"dir'}}]}}]},
+                    {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "systems", "arguments": 'ection":"南"}'}}]}}]},
+                ]
+                for f in frames:
+                    self.wfile.write(f"data: {json.dumps(f)}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockOAStreamHandler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            oa = LLMClient(LLMConfig(preset="deepseek", provider="openai_compatible", base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-x", model="deepseek-reasoner"))
+            events = list(oa.chat_stream([{"role": "user", "content": "Go"}]))
+            thinks = "".join(e["text"] for e in events if e["type"] == "thinking_delta")
+            contents = "".join(e["text"] for e in events if e["type"] == "content_delta")
+            self.assertEqual(thinks, "Deep check. inner")
+            self.assertEqual(contents, "Answer!")
+            resp = events[-1]["response"]
+            self.assertEqual(resp.raw_message["reasoning_content"], "Deep check. inner")
+            self.assertEqual(len(resp.tool_calls), 1)
+            self.assertEqual(resp.tool_calls[0].name, "search_known_systems")
+            self.assertEqual(resp.tool_calls[0].arguments, {"direction": "南"})
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_sse_endpoint_regenerate_truncate_and_markdown_ui(self) -> None:
+        import subprocess
+        from stellaris_council.llm_client import LLMResponse, ToolCall
+
+        class StreamingMockLLM:
+            config = LLMConfig(preset="gemini", provider="gemini", base_url="https://example.invalid", api_key="k", model="gemini-4-hydrogen")
+
+            def __init__(self) -> None:
+                self.turn = 0
+
+            def chat_stream(self, messages, tools=None, max_tokens=None):
+                self.turn += 1
+                if self.turn == 1:
+                    yield {"type": "thinking_delta", "text": "Checking southern systems"}
+                    resp = LLMResponse(
+                        content="",
+                        thinking="Checking southern systems",
+                        tool_calls=[ToolCall(id="t1", name="search_known_systems", arguments={"direction": "南"})],
+                        raw_message={"role": "assistant", "content": ""},
+                    )
+                    yield {"type": "response", "response": resp}
+                else:
+                    yield {"type": "thinking_delta", "text": "Composing reply"}
+                    yield {"type": "content_delta", "text": "## 局势报告\n\n一切稳健。"}
+                    yield {
+                        "type": "response",
+                        "response": LLMResponse(content="## 局势报告\n\n一切稳健。", thinking="Composing reply"),
+                    }
+
+        bridge = NativeMacBridge(
+            sock_path=Path(f"/tmp/sc_sse_{os.getpid()}.sock"),
+            save_path=Path("/tmp/sc_no_such_save.sav"),
+            game_dir=Path("/tmp/sc_no_such_game_dir"),
+        )
+        demo = build_demo_state()
+        demo.player_id = "technocracy"
+        bridge._state = demo
+        app = ConsoleApp(bridge=bridge)
+        app.strategist.llm_client = StreamingMockLLM()
+        server = create_server(app, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            def read_sse(payload: dict) -> list[tuple[str, dict]]:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/chat/stream",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                out: list[tuple[str, dict]] = []
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                    raw = resp.read().decode("utf-8")
+                for block in raw.split("\n\n"):
+                    ev_name = ""
+                    data_str = ""
+                    for line in block.splitlines():
+                        if line.startswith("event:"):
+                            ev_name = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data_str = line[5:].strip()
+                    if ev_name and data_str:
+                        out.append((ev_name, json.loads(data_str)))
+                return out
+
+            # Empty non-regenerate rejected with 400 before SSE headers
+            bad_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/chat/stream",
+                data=json.dumps({"message": ""}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(bad_req, timeout=3)
+            self.assertEqual(ctx.exception.code, 400)
+
+            evs = read_sse({"message": "看看南边"})
+            names = [e[0] for e in evs]
+            for req_ev in ("meta", "thinking_delta", "tool_start", "tool_end", "answer_delta", "done"):
+                self.assertIn(req_ev, names, f"missing {req_ev} in {names}")
+            self.assertEqual(len(app.strategist.chat_history), 2)
+
+            # Regenerate replaces trailing assistant reply without duplicating user message
+            evs_r = read_sse({"regenerate": True})
+            self.assertEqual(evs_r[-1][0], "done")
+            self.assertEqual(len(app.strategist.chat_history), 2)
+
+            # Edit-and-resend truncates from user turn 0 cleanly
+            evs_t = read_sse({"message": "改问北边", "truncate_to_user_turn": 0})
+            self.assertEqual(evs_t[-1][0], "done")
+            self.assertEqual(len(app.strategist.chat_history), 2)
+            self.assertEqual(app.strategist.chat_history[0]["content"], "改问北边")
+
+            # Verify /markdown.js asset route
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/markdown.js", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("scRenderMarkdown", resp.read().decode("utf-8"))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        # CSS & HTML markers + zero dark hex
+        ui_dir = Path(__file__).resolve().parent.parent / "src" / "stellaris_council" / "ui"
+        css = (ui_dir / "styles.css").read_text(encoding="utf-8")
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("#070b14", css.lower())
+        self.assertNotIn("#050811", css.lower())
+        for sel in (".msg-ai", ".msg-user-wrap", ".thinking-block", ".think-spinner", ".md-body", ".btn-stop", ".chat-scroll-btn"):
+            self.assertIn(sel, css)
+        self.assertIn("btnChatScrollBottom", html)
+        self.assertIn("/markdown.js", html)
+
+        # Functional Markdown + XSS + unclosed streaming fence test via macOS jsc
+        jsc_bin = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
+        if jsc_bin.is_file():
+            md_js = (ui_dir / "markdown.js").read_text(encoding="utf-8")
+            probe = (
+                "var window = {};\n"
+                + md_js
+                + "\n"
+                + 'var h = window.scRenderMarkdown("## 标题\\n\\n| 列A | 列B |\\n|---|---|\\n| `tech_mega_engineering` | **OK** |\\n\\n```python\\nprint(1)\\n```\\n\\n<script>alert(1)</script> [bad](javascript:alert(1)) [ok](https://example.com)");\n'
+                + 'if (h.indexOf("<h2") === -1) throw new Error("missing h2");\n'
+                + 'if (h.indexOf("<table") === -1) throw new Error("missing table");\n'
+                + 'if (h.indexOf("<em>mega</em>") !== -1) throw new Error("snake_case mangled");\n'
+                + 'if (h.indexOf("md-code-copy") === -1) throw new Error("missing code copy");\n'
+                + 'if (h.indexOf("<script>") !== -1) throw new Error("xss script leaked");\n'
+                + 'if (h.indexOf("javascript:") !== -1) throw new Error("xss href leaked");\n'
+                + 'if (h.indexOf("https://example.com") === -1) throw new Error("safe link missing");\n'
+                + 'var hs = window.scRenderMarkdown("```json\\n{\\"a\\":1}", { isStreaming: true });\n'
+                + 'if (hs.indexOf("md-code-block") === -1) throw new Error("unclosed fence failed");\n'
+                + 'print("MD_OK");\n'
+            )
+            res = subprocess.run([str(jsc_bin), "-e", probe], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            self.assertIn("MD_OK", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

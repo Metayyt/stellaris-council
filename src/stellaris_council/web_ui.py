@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import socket
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -759,7 +760,7 @@ def create_server(
                     self._send_json(app.api_knowledge(kind, q))
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
-                elif path in ("/styles.css", "/app.js", "/i18n.js"):
+                elif path in ("/styles.css", "/app.js", "/i18n.js", "/markdown.js"):
                     self._serve_static(path.lstrip("/"))
                 else:
                     self._send_json({"error": "not found"}, status=404)
@@ -906,6 +907,62 @@ def create_server(
                     app.strategist.clear_chat_history()
                     self._send_json({"ok": True})
 
+                elif path == "/api/chat/stream":
+                    regenerate = bool(body.get("regenerate", False))
+                    msg = str(body.get("message") or "").strip()
+                    if not regenerate and not msg:
+                        self._send_json({"error": "empty message"}, status=400)
+                        return
+                    target = body.get("target_empire_id")
+                    ui_ctx = body.get("ui_context")
+                    raw_trunc = body.get("truncate_to_user_turn")
+                    truncate_idx: Optional[int] = None
+                    if raw_trunc is not None and raw_trunc != "":
+                        try:
+                            truncate_idx = max(0, int(raw_trunc))
+                        except (TypeError, ValueError):
+                            truncate_idx = None
+
+                    try:
+                        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(b": connected\n\n")
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        return
+
+                    gen = app.strategist.chat_and_act_stream(
+                        msg,
+                        target_empire_id=str(target) if target else None,
+                        ui_context=ui_ctx if isinstance(ui_ctx, dict) else None,
+                        regenerate=regenerate,
+                        truncate_to_user_turn=truncate_idx,
+                        raise_on_error=False,
+                    )
+                    try:
+                        for ev in gen:
+                            ev_name = str(ev.get("type") or "message")
+                            self._send_sse_event(ev_name, ev)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    except Exception as exc:
+                        try:
+                            self._send_sse_event("error", {"type": "error", "error": str(exc), "hint": ""})
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            pass
+                    finally:
+                        gen.close()
+                    return
+
                 elif path == "/api/chat":
                     msg = str(body.get("message") or "").strip()
                     if not msg:
@@ -1039,6 +1096,12 @@ def create_server(
                     self._send_json({"error": "not found"}, status=404)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
+
+        def _send_sse_event(self, event_name: str, payload: Dict[str, Any]) -> None:
+            data = json.dumps(payload, ensure_ascii=False)
+            frame = f"event: {event_name}\ndata: {data}\n\n".encode("utf-8")
+            self.wfile.write(frame)
+            self.wfile.flush()
 
         def _serve_static(self, filename: str) -> None:
             fpath = UI_DIR / filename

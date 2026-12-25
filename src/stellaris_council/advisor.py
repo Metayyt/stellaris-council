@@ -12,9 +12,10 @@ Combines:
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .attention import (
     assess_event_risk_safe,
@@ -29,7 +30,7 @@ from .galaxy import analyze_ai_empires, galaxy_summary
 from .governor import PlanetGovernor
 from .journal import CampaignJournal, derive_campaign_id, sanitize_ai_reply
 from .knowledge import LocalGameKnowledge, WikiSearcher
-from .llm_client import LLMClient, load_llm_config
+from .llm_client import LLMClient, _friendly_error_hint, load_llm_config
 from .playbooks import (
     DEFAULT_ENABLED_PLAYBOOKS,
     compile_playbook_prompt,
@@ -958,139 +959,294 @@ class EmpireStrategist:
         target_empire_id: Optional[str] = None,
         max_steps: Optional[int] = None,
         ui_context: Optional[Dict[str, Any]] = None,
+        *,
+        regenerate: bool = False,
+        truncate_to_user_turn: Optional[int] = None,
     ) -> Dict[str, Any]:
-        raw_state = self._read_shared()
-        state = apply_fog_of_war(raw_state, raw_state.player_id)
-        eid = target_empire_id or state.player_id or "0"
-        if eid not in state.empires:
-            eid = state.player_id or "0"
-        bi = self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {}
-        eff_mode = self.effective_session_mode(bi)
-        active_tools = LIVE_COMMAND_TOOLS if eff_mode == "live_command" else REVIEW_TOOLS
-        effective_max_steps = max_steps if max_steps is not None else (6 if eff_mode == "live_command" else 4)
+        final_payload: Optional[Dict[str, Any]] = None
+        for ev in self.chat_and_act_stream(
+            user_message,
+            target_empire_id=target_empire_id,
+            max_steps=max_steps,
+            ui_context=ui_context,
+            regenerate=regenerate,
+            truncate_to_user_turn=truncate_to_user_turn,
+            raise_on_error=True,
+        ):
+            if ev.get("type") == "done":
+                final_payload = {k: v for k, v in ev.items() if k != "type"}
+        if final_payload is None:
+            raise RuntimeError("Empty strategist stream")
+        return final_payload
 
-        ctx_line = ""
-        if ui_context:
-            ctx_line = f"\n用户当前打开的子窗口上下文：{json.dumps(ui_context, ensure_ascii=False)}"
-
-        self.chat_history.append({"role": "user", "content": user_message})
-        campaign_id = derive_campaign_id(raw_state, eid)
+    def chat_and_act_stream(
+        self,
+        user_message: str,
+        target_empire_id: Optional[str] = None,
+        max_steps: Optional[int] = None,
+        ui_context: Optional[Dict[str, Any]] = None,
+        *,
+        regenerate: bool = False,
+        truncate_to_user_turn: Optional[int] = None,
+        raise_on_error: bool = False,
+    ) -> Iterator[Dict[str, Any]]:
+        prev_history_snapshot = list(self.chat_history)
+        committed = False
         try:
-            self.journal.record_snapshot(raw_state, eid)
-            self.journal.record_user_intent(campaign_id, sanitize_ai_reply(user_message))
-        except Exception:
-            pass
-        client = self._get_client()
+            raw_state = self._read_shared()
+            state = apply_fog_of_war(raw_state, raw_state.player_id)
+            eid = target_empire_id or state.player_id or "0"
+            if eid not in state.empires:
+                eid = state.player_id or "0"
+            bi = self.bridge.bridge_info() if hasattr(self.bridge, "bridge_info") else {}
+            eff_mode = self.effective_session_mode(bi)
+            active_tools = LIVE_COMMAND_TOOLS if eff_mode == "live_command" else REVIEW_TOOLS
+            effective_max_steps = max_steps if max_steps is not None else (6 if eff_mode == "live_command" else 4)
 
-        tool_traces: List[Dict[str, Any]] = []
-        action_results: List[Dict[str, Any]] = []
+            ctx_line = ""
+            if ui_context:
+                ctx_line = f"\n用户当前打开的子窗口上下文：{json.dumps(ui_context, ensure_ascii=False)}"
 
-        briefing = build_strategic_briefing(
-            raw_state,
-            state,
-            eid,
-            knowledge=self.knowledge,
-            guard=self.guard,
-            bridge_info=bi,
-            journal=self.journal,
-            lang=self.ui_language,
-            session_mode=eff_mode,
-        )
+            if truncate_to_user_turn is not None and truncate_to_user_turn >= 0:
+                seen_u = 0
+                cut_idx = len(self.chat_history)
+                for idx, h in enumerate(self.chat_history):
+                    if h.get("role") == "user":
+                        if seen_u == truncate_to_user_turn:
+                            cut_idx = idx
+                            break
+                        seen_u += 1
+                self.chat_history = self.chat_history[:cut_idx]
 
-        if not client.config.is_configured():
-            reply = self._offline_briefing(raw_state, eid, user_message, tool_traces)
-            self.chat_history.append({"role": "assistant", "content": reply})
-            return {
-                "reply": reply,
-                "mode": "offline_advisor",
+            if regenerate:
+                while self.chat_history and self.chat_history[-1].get("role") == "assistant":
+                    self.chat_history.pop()
+                if self.chat_history and self.chat_history[-1].get("role") == "user":
+                    user_message = str(self.chat_history[-1].get("content") or user_message)
+                elif user_message:
+                    self.chat_history.append({"role": "user", "content": user_message})
+                else:
+                    raise RuntimeError("没有可重新生成的上一条用户消息。")
+            else:
+                self.chat_history.append({"role": "user", "content": user_message})
+
+            user_turn_index = max(0, sum(1 for h in self.chat_history if h.get("role") == "user") - 1)
+            campaign_id = derive_campaign_id(raw_state, eid)
+            try:
+                self.journal.record_snapshot(raw_state, eid)
+                if not regenerate:
+                    self.journal.record_user_intent(campaign_id, sanitize_ai_reply(user_message))
+            except Exception:
+                pass
+            client = self._get_client()
+
+            tool_traces: List[Dict[str, Any]] = []
+            action_results: List[Dict[str, Any]] = []
+
+            briefing = build_strategic_briefing(
+                raw_state,
+                state,
+                eid,
+                knowledge=self.knowledge,
+                guard=self.guard,
+                bridge_info=bi,
+                journal=self.journal,
+                lang=self.ui_language,
+                session_mode=eff_mode,
+            )
+
+            mode_label = (
+                "offline_advisor"
+                if not client.config.is_configured()
+                else f"llm:{client.config.provider}:{client.config.model}"
+            )
+            yield {
+                "type": "meta",
+                "mode": mode_label,
                 "session_mode": eff_mode,
                 "briefing_tokens": briefing["token_estimate"],
                 "target_empire_id": eid,
-                "tool_traces": tool_traces,
-                "actions": action_results,
-                "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
+                "provider": client.config.provider,
+                "model": client.config.model,
+                "user_turn_index": user_turn_index,
             }
 
-        playbook_block = compile_playbook_prompt(self.playbooks_enabled, self.ui_language)
-        intent_lines = []
-        try:
-            for it in self.journal.load_user_intents(campaign_id, limit=6):
-                intent_lines.append(f"- {sanitize_ai_reply(it.get('text') or '')}")
-        except Exception:
-            pass
-        intent_block = (
-            "\n\n用户近期意图备忘（已脱敏易变数值）：\n" + "\n".join(intent_lines)
-            if intent_lines
-            else ""
-        )
+            if not client.config.is_configured():
+                t0 = time.monotonic()
+                reply = self._offline_briefing(raw_state, eid, user_message, tool_traces)
+                for idx, tr in enumerate(tool_traces):
+                    cid = f"offline_{idx}"
+                    yield {
+                        "type": "tool_start",
+                        "step": 1,
+                        "call_id": cid,
+                        "tool": tr["tool"],
+                        "args": tr.get("args") or {},
+                    }
+                    yield {
+                        "type": "tool_end",
+                        "step": 1,
+                        "call_id": cid,
+                        "tool": tr["tool"],
+                        "args": tr.get("args") or {},
+                        "summary": tr.get("summary") or "",
+                        "result_preview": "",
+                        "duration_ms": 1,
+                        "circuit_breaker": False,
+                    }
+                yield {"type": "answer_delta", "step": 1, "text": reply}
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                self.chat_history.append({"role": "assistant", "content": reply})
+                committed = True
+                yield {
+                    "type": "done",
+                    "reply": reply,
+                    "thinking": "",
+                    "thinking_ms": elapsed_ms,
+                    "mode": "offline_advisor",
+                    "session_mode": eff_mode,
+                    "briefing_tokens": briefing["token_estimate"],
+                    "target_empire_id": eid,
+                    "user_turn_index": user_turn_index,
+                    "tool_traces": tool_traces,
+                    "actions": action_results,
+                    "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
+                }
+                return
 
-        lang_rule = (
-            "Respond clearly and concisely in English."
-            if self.ui_language.startswith("en")
-            else "用清晰简洁的中文向用户汇报依据、战略权衡、已执行/待确认操作与潜在风险。"
-        )
-        mode_rules = (
-            "当前为【离线复盘与战略讨论模式】（游戏未启动）：\n"
-            "- 下方《战略态势简报》已完整预注入帝国身份、经济贸易安全、殖民地、在研科技、内阁议程百分比、巨构/环世界与附近未殖民宜居星球空间索引（含方位与跳数）、外交情报与近期变化。\n"
-            "- **请优先直接基于简报回答讨论（目标 0–2 次工具调用）！** 不要为了查基础信息去挨个枚举星系；仅在简报未覆盖某个具体细节、事件脚本或 Wiki 机制时再精准调用工具。\n"
-            "- 不要尝试执行游戏内变更操作。"
-            if eff_mode == "review"
-            else "当前为【实时指挥模式】（游戏运行中）：\n"
-            "- 下方《战略态势简报》已完整预注入基础总览，请勿重复拉取基础信息。\n"
-            "- 需要操作游戏时直接调用玩家合法的原生指令工具；高风险或破坏性动作（及未知 Mod 事件）会自动暂停并等待玩家批准。"
-        )
-        system_prompt = (
-            f"你是《群星》（Stellaris v4.6.2，macOS 原生注入桥）的最高帝国战略议会 AI。\n"
-            f"用户执政方针：{self.doctrine.doctrine_text}\n"
-            f"当前托管执行模式：{self.doctrine.execution_mode}\n"
-            f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}"
-            f"{ctx_line}\n\n"
-            f"{mode_rules}\n"
-            "通用铁律：\n"
-            "1. 严格遵守玩家可见视角，绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
-            "2. 提出建设、卖矿、殖民或附庸方案时，务必核对下方简报里的月结贸易安全、思潮/政体限制与帝国规模成本。\n"
-            "3. 若发现启动台本身有 bug 或功能缺失，可用 `inspect_console_code` / `search_console_code` + `propose_self_evolution` 提交 diff 提议等待批准。\n"
-            f"4. {lang_rule}\n\n"
-            f"{briefing['text']}"
-            + intent_block
-            + (f"\n\n{playbook_block}" if playbook_block else "")
-        )
+            playbook_block = compile_playbook_prompt(self.playbooks_enabled, self.ui_language)
+            intent_lines = []
+            try:
+                for it in self.journal.load_user_intents(campaign_id, limit=6):
+                    intent_lines.append(f"- {sanitize_ai_reply(it.get('text') or '')}")
+            except Exception:
+                pass
+            intent_block = (
+                "\n\n用户近期意图备忘（已脱敏易变数值）：\n" + "\n".join(intent_lines)
+                if intent_lines
+                else ""
+            )
 
-        messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        for h in self.chat_history[-10:]:
-            messages.append(h)
+            lang_rule = (
+                "Respond clearly and concisely in English using clean Markdown."
+                if self.ui_language.startswith("en")
+                else "用清晰简洁的中文（合理使用 Markdown 标题、表格、加粗或列表）向用户汇报依据、战略权衡、已执行/待确认操作与潜在风险。"
+            )
+            mode_rules = (
+                "当前为【离线复盘与战略讨论模式】（游戏未启动）：\n"
+                "- 下方《战略态势简报》已完整预注入帝国身份、经济贸易安全、殖民地、在研科技、内阁议程百分比、巨构/环世界与附近未殖民宜居星球空间索引（含方位与跳数）、外交情报与近期变化。\n"
+                "- **请优先直接基于简报回答讨论（目标 0–2 次工具调用）！** 不要为了查基础信息去挨个枚举星系；仅在简报未覆盖某个具体细节、事件脚本或 Wiki 机制时再精准调用工具。\n"
+                "- 不要尝试执行游戏内变更操作。"
+                if eff_mode == "review"
+                else "当前为【实时指挥模式】（游戏运行中）：\n"
+                "- 下方《战略态势简报》已完整预注入基础总览，请勿重复拉取基础信息。\n"
+                "- 需要操作游戏时直接调用玩家合法的原生指令工具；高风险或破坏性动作（及未知 Mod 事件）会自动暂停并等待玩家批准。"
+            )
+            system_prompt = (
+                f"你是《群星》（Stellaris v4.6.2，macOS 原生注入桥）的最高帝国战略议会 AI。\n"
+                f"用户执政方针：{self.doctrine.doctrine_text}\n"
+                f"当前托管执行模式：{self.doctrine.execution_mode}\n"
+                f"已委托托管的电脑帝国：{json.dumps(self.doctrine.managed_ai_empires, ensure_ascii=False)}"
+                f"{ctx_line}\n\n"
+                f"{mode_rules}\n"
+                "通用铁律：\n"
+                "1. 严格遵守玩家可见视角，绝不猜测未探索星系、未建交帝国或隐藏事件计时器。\n"
+                "2. 提出建设、卖矿、殖民或附庸方案时，务必核对下方简报里的月结贸易安全、思潮/政体限制与帝国规模成本。\n"
+                "3. 若发现启动台本身有 bug 或功能缺失，可用 `inspect_console_code` / `search_console_code` + `propose_self_evolution` 提交 diff 提议等待批准。\n"
+                f"4. {lang_rule}\n\n"
+                f"{briefing['text']}"
+                + intent_block
+                + (f"\n\n{playbook_block}" if playbook_block else "")
+            )
 
-        final_text = ""
-        user_msg_ref = self.chat_history[-1] if self.chat_history else None
-        seen_calls: set[tuple[str, str]] = set()
-        tool_counts: Dict[str, int] = {}
-        total_tool_calls = 0
-        MAX_TOTAL_TOOLS = 10
-        MAX_SYSTEM_DETAILS = 4
+            messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+            for h in self.chat_history[-10:]:
+                messages.append(h)
 
-        try:
-            for _ in range(effective_max_steps):
-                resp = client.chat(messages, tools=active_tools)
-                if not resp.tool_calls:
-                    final_text = resp.content or "已完成分析。"
+            final_text = ""
+            thinking_chunks: List[str] = []
+            t_start = time.monotonic()
+            seen_calls: set[tuple[str, str]] = set()
+            tool_counts: Dict[str, int] = {}
+            total_tool_calls = 0
+            MAX_TOTAL_TOOLS = 10
+            MAX_SYSTEM_DETAILS = 4
+
+            def _run_llm_turn(step_num: int, turn_tools: Optional[List[Dict[str, Any]]]) -> Iterator[Dict[str, Any]]:
+                if hasattr(client, "chat_stream"):
+                    for ev in client.chat_stream(messages, tools=turn_tools):
+                        etype = ev.get("type")
+                        if etype == "thinking_delta":
+                            txt = str(ev.get("text") or "")
+                            if txt:
+                                thinking_chunks.append(txt)
+                                yield {"type": "thinking_delta", "step": step_num, "text": txt}
+                        elif etype == "content_delta":
+                            txt = str(ev.get("text") or "")
+                            if txt:
+                                yield {"type": "answer_delta", "step": step_num, "text": txt}
+                        elif etype == "response":
+                            yield ev
+                else:
+                    resp = client.chat(messages, tools=turn_tools)
+                    th = str(getattr(resp, "thinking", "") or "")
+                    if th:
+                        thinking_chunks.append(th)
+                        yield {"type": "thinking_delta", "step": step_num, "text": th}
+                    if resp.content and not resp.tool_calls:
+                        yield {"type": "answer_delta", "step": step_num, "text": str(resp.content)}
+                    yield {"type": "response", "response": resp}
+
+            for step_idx in range(1, effective_max_steps + 1):
+                resp = None
+                step_answer_chunks: List[str] = []
+                for ev in _run_llm_turn(step_idx, active_tools):
+                    if ev.get("type") == "response":
+                        resp = ev["response"]
+                    else:
+                        if ev.get("type") == "answer_delta":
+                            step_answer_chunks.append(str(ev.get("text") or ""))
+                        yield ev
+
+                if resp is None:
+                    final_text = "".join(step_answer_chunks).strip() or "已完成分析。"
                     break
+
+                if not resp.tool_calls:
+                    final_text = (resp.content or "".join(step_answer_chunks)).strip() or "已完成分析。"
+                    break
+
+                if step_answer_chunks:
+                    commentary = "".join(step_answer_chunks)
+                    if commentary.strip():
+                        yield {"type": "step_commentary_reset", "step": step_idx, "text": commentary}
 
                 messages.append(resp.raw_message or {"role": "assistant", "content": resp.content})
                 for tc in resp.tool_calls:
                     canon_args = json.dumps(tc.arguments or {}, ensure_ascii=False, sort_keys=True)
                     call_sig = (tc.name, canon_args)
                     cur_count = tool_counts.get(tc.name, 0)
+                    yield {
+                        "type": "tool_start",
+                        "step": step_idx,
+                        "call_id": tc.id,
+                        "tool": tc.name,
+                        "args": tc.arguments or {},
+                    }
+                    t_tool = time.monotonic()
+                    is_cb = False
+                    acts: List[Dict[str, Any]] = []
 
                     # Circuit breakers against duplicate & thrashing tool loops
                     if call_sig in seen_calls:
                         result: Any = {"notice": "本轮已调用过完全相同的工具参数，请直接使用已有结果并给出分析结论。"}
-                        acts: List[Dict[str, Any]] = []
+                        is_cb = True
                     elif total_tool_calls >= MAX_TOTAL_TOOLS:
                         result = {"notice": f"本轮已达到工具调用上限（{MAX_TOTAL_TOOLS} 次），请停止继续查表并立刻基于已有信息给出完整战略建议。"}
-                        acts = []
+                        is_cb = True
                     elif tc.name == "get_system_detail" and cur_count >= MAX_SYSTEM_DETAILS:
                         result = {"notice": f"单轮最多查看 {MAX_SYSTEM_DETAILS} 个星系详情，其余星系与附近宜居球已在预注入简报或 search_known_systems 中列出，请直接综合回答。"}
-                        acts = []
+                        is_cb = True
                     else:
                         seen_calls.add(call_sig)
                         tool_counts[tc.name] = cur_count + 1
@@ -1104,6 +1260,31 @@ class EmpireStrategist:
                                 "summary": _summarize_tool_result(tc.name, result),
                             }
                         )
+
+                    duration_ms = int((time.monotonic() - t_tool) * 1000)
+                    summary = (
+                        str(result.get("notice") or "已去重熔断")
+                        if is_cb and isinstance(result, dict)
+                        else _summarize_tool_result(tc.name, result)
+                    )
+                    preview = json.dumps(result, ensure_ascii=False)[:600]
+                    for act_out in acts:
+                        yield {
+                            "type": "action",
+                            "action": act_out,
+                            "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
+                        }
+                    yield {
+                        "type": "tool_end",
+                        "step": step_idx,
+                        "call_id": tc.id,
+                        "tool": tc.name,
+                        "args": tc.arguments or {},
+                        "summary": summary,
+                        "result_preview": preview,
+                        "duration_ms": duration_ms,
+                        "circuit_breaker": is_cb,
+                    }
 
                     tool_text = json.dumps(result, ensure_ascii=False)[:6000]
                     if eff_mode == "live_command":
@@ -1133,24 +1314,50 @@ class EmpireStrategist:
                     else "请立即停止调用工具，直接结合上方预注入《战略态势简报》与已查询到的全部工具结果，给出清晰、有条理的最终战略分析与建议。"
                 )
                 messages.append({"role": "user", "content": synth_note})
-                synth_resp = client.chat(messages, tools=None)
-                final_text = (synth_resp.content or "").strip() or "已汇总当前简报与工具结果，请查看上方轨迹。"
-        except Exception:
-            if user_msg_ref is not None and self.chat_history and self.chat_history[-1] is user_msg_ref:
-                self.chat_history.pop()
-            raise
+                synth_resp = None
+                synth_chunks: List[str] = []
+                for ev in _run_llm_turn(effective_max_steps + 1, None):
+                    if ev.get("type") == "response":
+                        synth_resp = ev["response"]
+                    else:
+                        if ev.get("type") == "answer_delta":
+                            synth_chunks.append(str(ev.get("text") or ""))
+                        yield ev
+                final_text = (
+                    ((synth_resp.content if synth_resp else "") or "".join(synth_chunks)).strip()
+                    or "已汇总当前简报与工具结果，请查看上方轨迹。"
+                )
 
-        self.chat_history.append({"role": "assistant", "content": final_text})
-        return {
-            "reply": final_text,
-            "mode": f"llm:{client.config.provider}:{client.config.model}",
-            "session_mode": eff_mode,
-            "briefing_tokens": briefing["token_estimate"],
-            "target_empire_id": eid,
-            "tool_traces": tool_traces,
-            "actions": action_results,
-            "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
-        }
+            thinking_ms = int((time.monotonic() - t_start) * 1000)
+            self.chat_history.append({"role": "assistant", "content": final_text})
+            committed = True
+            yield {
+                "type": "done",
+                "reply": final_text,
+                "thinking": "".join(thinking_chunks),
+                "thinking_ms": thinking_ms,
+                "mode": mode_label,
+                "session_mode": eff_mode,
+                "briefing_tokens": briefing["token_estimate"],
+                "target_empire_id": eid,
+                "user_turn_index": user_turn_index,
+                "tool_traces": tool_traces,
+                "actions": action_results,
+                "pending_actions": [p.as_dict() for p in self.pending_actions.values()],
+            }
+        except Exception as exc:
+            self.chat_history[:] = prev_history_snapshot
+            if raise_on_error:
+                raise
+            err_str = str(exc)
+            yield {
+                "type": "error",
+                "error": err_str,
+                "hint": _friendly_error_hint(err_str),
+            }
+        finally:
+            if not committed:
+                self.chat_history[:] = prev_history_snapshot
 
     def _offline_briefing(
         self,
